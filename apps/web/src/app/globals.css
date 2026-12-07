@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+
+  /* 60-30-10 Calm Philippine Boutique Hotel Tokens */
+  --color-canvas: #FAF9F7;
+  --color-surface: #FFFFFF;
+  --color-border-hairline: #E5E7EB;
+  --color-brand: #0F4C5C;
+  --color-brand-hover: #0B3A47;
+  --color-brand-soft: #E6F0F2;
+
+  --color-ink: #111827;
+  --color-ink-muted: #4B5563;
+
+  /* 5 Reserved Room Status Colors */
+  --color-status-vacant-bg: #ECFDF5;
+  --color-status-vacant-ink: #065F46;
+  --color-status-vacant-border: #A7F3D0;
+
+  --color-status-occupied-bg: #EFF6FF;
+  --color-status-occupied-ink: #1E40AF;
+  --color-status-occupied-border: #BFDBFE;
+
+  --color-status-arriving-bg: #FFFBEB;
+  --color-status-arriving-ink: #92400E;
+  --color-status-arriving-border: #FDE68A;
+
+  --color-status-dirty-bg: #FFF7ED;
+  --color-status-dirty-ink: #9A3412;
+  --color-status-dirty-border: #FED7AA;
+
+  --color-status-ooo-bg: #F3F4F6;
+  --color-status-ooo-ink: #374151;
+  --color-status-ooo-border: #D1D5DB;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #FAF9F7;
+    color: #111827;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid #0F4C5C;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

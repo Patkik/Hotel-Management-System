@@ -1,0 +1,16 @@
+node_modules/
+**/dist/
+**/.next/
+apps/web/out/
+apps/web/playwright-report/
+apps/web/test-results/
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+.env
+.env.local
+.env.*.local
+*.tsbuildinfo
+packages/functions/lib/
+.licenses/
