@@ -10,6 +10,7 @@ export default defineConfig(
       '**/dist/**',
       '**/lib/**',
       '**/.next/**',
+      '**/.next-dev/**',
       'apps/web/next-env.d.ts',
       'apps/web/out/**',
       'apps/web/playwright-report/**',

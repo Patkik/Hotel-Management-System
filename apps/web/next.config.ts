@@ -1,13 +1,15 @@
 import path from 'node:path';
 import type { NextConfig } from 'next';
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 
-const nextConfig: NextConfig = {
-  output: 'standalone',
-  transpilePackages: ['@hms/domain'],
-  outputFileTracingRoot: path.join(import.meta.dirname, '../../'),
-  images: {
-    unoptimized: true,
-  },
-};
-
-export default nextConfig;
+export default function createNextConfig(phase: string): NextConfig {
+  return {
+    output: 'standalone',
+    distDir: phase === PHASE_DEVELOPMENT_SERVER ? '.next-dev' : '.next',
+    transpilePackages: ['@hms/domain'],
+    outputFileTracingRoot: path.join(import.meta.dirname, '../../'),
+    images: {
+      unoptimized: true,
+    },
+  };
+}
