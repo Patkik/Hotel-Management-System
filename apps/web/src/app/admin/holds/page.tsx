@@ -10,10 +10,11 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
-import { Copy, ExternalLink, Plus, RefreshCw } from 'lucide-react';
+import { Copy, ExternalLink, Plus, Printer, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   addDays,
+  buildHoldTransactionReceipt,
   formatPhpFromCentavos,
   HOLD_CHANNELS,
   PAYMENT_METHOD_HINTS,
@@ -21,6 +22,7 @@ import {
   type HoldDoc,
   type HoldStatus,
   type PaymentMethodHint,
+  type TransactionReceiptDto,
 } from '@hms/domain';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { usePropertyLive } from '@/hooks/usePropertyLive';
@@ -32,6 +34,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { ReceiptModal } from '@/components/receipts/ReceiptModal';
 import {
   Sheet,
   SheetContent,
@@ -64,6 +68,8 @@ export default function HoldsBoardPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyHoldId, setBusyHoldId] = useState<string | null>(null);
   const [expiring, setExpiring] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [activeReceipt, setActiveReceipt] = useState<TransactionReceiptDto | null>(null);
 
   // Create Hold form state (<= 3 clicks from button)
   const businessDate = liveData.property?.businessDate ?? '2026-12-07';
@@ -106,6 +112,30 @@ export default function HoldsBoardPage() {
   const roomMap = useMemo(
     () => new Map(liveData.rooms.map((r) => [r.id, r.roomNumber])),
     [liveData.rooms],
+  );
+  const sessionById = useMemo(
+    () => new Map(liveData.paymentSessions.map((s) => [s.id, s])),
+    [liveData.paymentSessions],
+  );
+
+  const openHoldReceipt = React.useCallback(
+    (hold: HoldDoc) => {
+      const paymentSession = hold.paymentSessionId
+        ? (sessionById.get(hold.paymentSessionId) ?? null)
+        : null;
+      const roomNum = hold.roomId ? roomMap.get(hold.roomId) : undefined;
+      const dto = buildHoldTransactionReceipt({
+        hold,
+        categoryName: categoryMap.get(hold.categoryId) ?? hold.categoryId,
+        property: liveData.property,
+        paymentSession,
+        scope: 'staff',
+        roomLabel: roomNum ? `Room ${roomNum}` : undefined,
+      });
+      setActiveReceipt(dto);
+      setReceiptOpen(true);
+    },
+    [categoryMap, liveData.property, roomMap, sessionById],
   );
 
   const filteredHolds = useMemo(() => {
@@ -183,8 +213,8 @@ export default function HoldsBoardPage() {
           const row = info.row.original;
           return (
             <div>
-              <div className="font-medium text-[#111827]">{row.guestName}</div>
-              <div className="text-xs text-[#4B5563]">{row.guestContact}</div>
+              <div className="font-medium text-ink">{row.guestName}</div>
+              <div className="text-xs text-ink-muted">{row.guestContact}</div>
             </div>
           );
         },
@@ -204,15 +234,15 @@ export default function HoldsBoardPage() {
           const rNum = row.roomId ? roomMap.get(row.roomId) : null;
           return (
             <div className="text-xs">
-              <div className="font-medium text-[#111827]">
+              <div className="font-medium text-ink">
                 {catName}
                 {rNum ? (
-                  <span className="ml-1.5 tabular-nums text-[#0F4C5C]">
+                  <span className="ml-1.5 tabular-nums text-brand-ink">
                     · Rm {rNum}
                   </span>
                 ) : null}
               </div>
-              <div className="tabular-nums text-[#4B5563]">
+              <div className="tabular-nums text-ink-muted">
                 {row.checkIn} → {row.checkOut}
               </div>
             </div>
@@ -222,7 +252,7 @@ export default function HoldsBoardPage() {
       columnHelper.accessor('amountCentavos', {
         header: 'Amount',
         cell: (info) => (
-          <span className="font-semibold text-[#111827] tabular-nums">
+          <span className="font-semibold text-ink tabular-nums">
             {formatPhpFromCentavos(info.getValue())}
           </span>
         ),
@@ -247,7 +277,7 @@ export default function HoldsBoardPage() {
                 {row.status}
               </Badge>
               {row.status === 'active' ? (
-                <div className="tabular-nums text-xs text-[#4B5563]">
+                <div className="tabular-nums text-xs text-ink-muted">
                   {formatRemaining(expiresMs, nowMs)}
                 </div>
               ) : null}
@@ -276,10 +306,19 @@ export default function HoldsBoardPage() {
                 </Button>
               ) : null}
 
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => openHoldReceipt(row)}
+              >
+                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Print Receipt</span>
+              </Button>
+
               {showSim && row.paymentSessionId ? (
                 <Link
                   href={`/dev/paymongo-simulator/${row.paymentSessionId}?propertyId=${encodeURIComponent(propertyId)}`}
-                  className="inline-flex h-8 items-center gap-1 rounded-md border border-[#0F4C5C] bg-[#E6F0F2] px-2.5 text-xs font-medium text-[#0F4C5C] hover:bg-[#d5e7eb]"
+                  className="inline-flex h-9 items-center gap-1 rounded-md border border-brand-ink bg-brand-soft px-2.5 text-xs font-semibold text-brand-ink hover:bg-surface-hover"
                 >
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Simulator</span>
@@ -301,7 +340,7 @@ export default function HoldsBoardPage() {
         },
       }),
     ],
-    [busyHoldId, categoryMap, nowMs, propertyId, roomMap, showSim],
+    [busyHoldId, categoryMap, nowMs, openHoldReceipt, propertyId, roomMap, showSim],
   );
 
   const table = useReactTable({
@@ -333,14 +372,14 @@ export default function HoldsBoardPage() {
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold text-[#111827]">
-              Messenger, Viber & Front-Desk Holds
+            <h1 className="text-xl font-semibold text-ink">
+              Messenger, Viber &amp; Front-Desk Holds
             </h1>
-            <p className="text-sm text-[#4B5563]">
+            <p className="text-sm text-ink-muted">
               Issue time-boxed inventory holds with PayMongo payment links.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="secondary"
               size="md"
@@ -369,10 +408,10 @@ export default function HoldsBoardPage() {
               aria-pressed={statusFilter === opt.id}
               onClick={() => setStatusFilter(opt.id)}
               className={cn(
-                'rounded-full border px-3 py-1 text-xs font-medium cursor-pointer',
+                'rounded-full border px-3 py-1 text-xs font-semibold shadow-xs transition-[background-color,border-color,box-shadow,transform] active:translate-y-px focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer',
                 statusFilter === opt.id
-                  ? 'border-[#0F4C5C] bg-[#0F4C5C] text-white'
-                  : 'border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F3F4F6]',
+                  ? 'border-brand-hover bg-brand text-white'
+                  : 'border-border-strong bg-surface-subtle text-ink hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink',
               )}
             >
               {opt.label}
@@ -380,9 +419,9 @@ export default function HoldsBoardPage() {
           ))}
         </div>
 
-        <div className="overflow-x-auto rounded-lg border border-[#E5E7EB] bg-white">
+        <div className="overflow-x-auto rounded-lg border border-border-card bg-surface">
           <table className="w-full border-collapse text-left text-sm">
-            <thead className="border-b border-[#E5E7EB] bg-[#FAF9F7] text-xs font-semibold text-[#4B5563]">
+            <thead className="border-b border-border-divider bg-surface-subtle text-xs font-semibold text-ink-muted">
               {table.getHeaderGroups().map((hg) => (
                 <tr key={hg.id}>
                   {hg.headers.map((header) => (
@@ -398,19 +437,19 @@ export default function HoldsBoardPage() {
                 </tr>
               ))}
             </thead>
-            <tbody className="divide-y divide-[#E5E7EB]">
+            <tbody className="divide-y divide-border-divider">
               {table.getRowModel().rows.length === 0 ? (
                 <tr>
                   <td
                     colSpan={columns.length}
-                    className="px-4 py-10 text-center text-sm text-[#4B5563]"
+                    className="px-4 py-10 text-center text-sm text-ink-muted"
                   >
                     No holds found for this filter.
                   </td>
                 </tr>
               ) : (
                 table.getRowModel().rows.map((row) => (
-                  <tr key={row.id} className="hover:bg-[#FAF9F7]/60">
+                  <tr key={row.id} className="hover:bg-surface-subtle/60">
                     {row.getVisibleCells().map((cell) => (
                       <td key={cell.id} className="px-4 py-3 align-middle">
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}
@@ -440,68 +479,68 @@ export default function HoldsBoardPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label htmlFor="hold-channel">Channel</Label>
-                <select
+                <Select
                   id="hold-channel"
+                  wrapperClassName="mt-1.5"
                   value={channel}
                   onChange={(e) => setChannel(e.target.value as HoldChannel)}
-                  className="mt-1.5 h-9 w-full rounded-md border border-[#E5E7EB] bg-white px-2.5 text-sm"
                 >
                   {HOLD_CHANNELS.map((c) => (
                     <option key={c} value={c}>
                       {c.replace('_', ' ')}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <Label htmlFor="hold-method">PayMongo Method</Label>
-                <select
+                <Select
                   id="hold-method"
+                  wrapperClassName="mt-1.5"
                   value={methodHint}
                   onChange={(e) =>
                     setMethodHint(e.target.value as PaymentMethodHint)
                   }
-                  className="mt-1.5 h-9 w-full rounded-md border border-[#E5E7EB] bg-white px-2.5 text-sm"
                 >
                   {PAYMENT_METHOD_HINTS.map((m) => (
                     <option key={m} value={m}>
                       {m}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label htmlFor="hold-category">Room Category</Label>
-                <select
+                <Select
                   id="hold-category"
+                  wrapperClassName="mt-1.5"
                   value={categoryId}
                   onChange={(e) => {
                     setCategoryId(e.target.value);
                     setRoomId('');
                     setIdempotencyKey(crypto.randomUUID());
                   }}
-                  className="mt-1.5 h-9 w-full rounded-md border border-[#E5E7EB] bg-white px-2.5 text-sm"
                 >
                   {liveData.categories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} ({formatPhpFromCentavos(c.baseRateCentavos)})
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <Label htmlFor="hold-room">Room (Optional)</Label>
-                <select
+                <Select
                   id="hold-room"
+                  wrapperClassName="mt-1.5"
                   value={roomId}
                   onChange={(e) => {
                     setRoomId(e.target.value);
                     setIdempotencyKey(crypto.randomUUID());
                   }}
-                  className="mt-1.5 h-9 w-full rounded-md border border-[#E5E7EB] bg-white px-2.5 text-sm"
                 >
                   <option value="">Category Hold Only</option>
                   {availableRooms.map((r) => (
@@ -509,7 +548,7 @@ export default function HoldsBoardPage() {
                       Room {r.roomNumber}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -594,6 +633,12 @@ export default function HoldsBoardPage() {
           </form>
         </SheetContent>
       </Sheet>
+
+      <ReceiptModal
+        open={receiptOpen}
+        onOpenChange={setReceiptOpen}
+        receipt={activeReceipt}
+      />
     </StaffShell>
   );
 }

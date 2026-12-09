@@ -36,3 +36,19 @@ export function formatPhpFromCentavos(centavos: number): string {
   const fracFormatted = frac.toString().padStart(2, '0');
   return `₱${wholeFormatted}.${fracFormatted}`;
 }
+
+/**
+ * Parses a decimal peso string (up to 2 decimal places) strictly into integer centavos
+ * without binary floating-point arithmetic.
+ */
+export function parsePhpToCentavos(raw: string): number {
+  const cleaned = raw.trim().replace(/,/g, '');
+  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) {
+    throw new RangeError(`Invalid PHP currency amount: '${raw}'`);
+  }
+  const [wholePart = '0', fracPart = ''] = cleaned.split('.');
+  const wholeCentavos = Number(wholePart) * 100;
+  const fracCentavos = Number(fracPart.padEnd(2, '0'));
+  const total = wholeCentavos + fracCentavos;
+  return assertCentavos(total);
+}

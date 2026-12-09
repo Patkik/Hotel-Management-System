@@ -4,7 +4,8 @@
     "module": "CommonJS",
     "moduleResolution": "node",
     "outDir": "./lib",
-    "rootDir": "./src"
+    "rootDir": "./src",
+    "incremental": true
   },
   "include": ["src/**/*.ts"],
   "exclude": ["test", "lib", "node_modules"]

@@ -43,7 +43,7 @@ export function RoomStatusGrid({
 
   if (rooms.length === 0) {
     return (
-      <div className="rounded-lg border border-[#E5E7EB] bg-white p-8 text-center text-sm text-[#4B5563]">
+      <div className="rounded-lg border border-border-card bg-surface p-8 text-center text-sm text-ink-muted">
         No rooms match the selected filters.
       </div>
     );
@@ -56,8 +56,8 @@ export function RoomStatusGrid({
         const floorTitle = floorNameByNumber.get(floorNum) ?? `Floor ${floorNum}`;
         return (
           <section key={floorNum} aria-label={`Floor ${floorNum} rooms`}>
-            <h2 className="mb-3 text-sm font-semibold text-[#111827]">
-              Floor <span className="tabular-nums">{floorNum}</span> — {floorTitle}
+            <h2 className="mb-3 text-sm font-semibold text-ink">
+              Floor <span className="tabular-nums">{floorNum}</span>: {floorTitle}
             </h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {floorRooms.map((room) => {
@@ -79,10 +79,10 @@ export function RoomStatusGrid({
                     key={room.id}
                     type="button"
                     onClick={() => onSelectRoom(room.id)}
-                    className="flex flex-col justify-between rounded-lg border border-[#E5E7EB] bg-white p-4 text-left transition-colors hover:border-[#0F4C5C] cursor-pointer"
+                    className="flex flex-col justify-between rounded-lg border border-border-strong bg-surface p-4 text-left shadow-[inset_0_-1px_0_rgba(15,35,42,0.12),0_1px_2px_rgba(15,23,42,0.08)] transition-[background-color,border-color,box-shadow,transform] duration-150 hover:border-brand-ink hover:bg-surface-subtle hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <span className="text-lg font-semibold text-[#111827] tabular-nums">
+                      <span className="text-lg font-semibold text-ink tabular-nums">
                         {room.roomNumber}
                       </span>
                       <span
@@ -102,10 +102,18 @@ export function RoomStatusGrid({
                     </div>
 
                     <div className="mt-3 flex items-center justify-between gap-2 text-xs">
-                      <span className="truncate text-[#4B5563]">{categoryName}</span>
-                      {surname ? (
-                        <span className="font-semibold text-[#111827]">{surname}</span>
-                      ) : null}
+                      <span className="truncate text-ink-muted">{categoryName}</span>
+                      <span className="flex items-center gap-1.5">
+                        {surname ? (
+                          <span className="font-semibold text-ink">{surname}</span>
+                        ) : null}
+                        <span
+                          aria-hidden="true"
+                          className="rounded border border-border-card bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold text-brand-ink"
+                        >
+                          Open
+                        </span>
+                      </span>
                     </div>
                   </button>
                 );

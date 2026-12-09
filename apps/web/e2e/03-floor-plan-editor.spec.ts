@@ -1,7 +1,16 @@
 import { expect, test } from '@playwright/test';
-import { assertNoSeriousOrCriticalA11y, loginAsEmulatorRole } from './helpers';
+import {
+  assertNoSeriousOrCriticalA11y,
+  loginAsEmulatorRole,
+  resetEmulatorState,
+  setThemeViaToggle,
+} from './helpers';
 
-test.describe('Admin Floor-Plan Editor (/admin/setup/floor-plan)', () => {
+test.describe('Admin Floor-Plan Editor & Custom Room Categories', () => {
+  test.beforeEach(async () => {
+    await resetEmulatorState();
+  });
+
   test('edits snap-to-grid canvas, saves floor plan, reloads, and verifies persistence + a11y', async ({
     page,
   }) => {
@@ -57,5 +66,73 @@ test.describe('Admin Floor-Plan Editor (/admin/setup/floor-plan)', () => {
 
     const persistedX = Number(await page.locator('#ed-el-x').inputValue());
     expect(persistedX).toBe(snappedX);
+  });
+
+  test('admin creates a custom Room Category, assigns a room on Floor Plan, passes WCAG 2.2 AA, and exposes it live on /book', async ({
+    browser,
+    page,
+  }) => {
+    test.setTimeout(120_000);
+
+    await loginAsEmulatorRole(page, 'Admin');
+    await page.getByRole('link', { name: 'Room Categories', exact: true }).click();
+    await page.waitForURL(/\/admin\/setup\/categories/);
+    await expect(
+      page.getByRole('heading', { name: 'Room Categories Setup' }),
+    ).toBeVisible();
+
+    await setThemeViaToggle(page, 'light');
+    await assertNoSeriousOrCriticalA11y(page, '/admin/setup/categories (light)');
+    await setThemeViaToggle(page, 'dark');
+    await page.reload();
+    await expect(
+      page.getByRole('heading', { name: 'Room Categories Setup' }),
+    ).toBeVisible();
+    await assertNoSeriousOrCriticalA11y(page, '/admin/setup/categories (dark)');
+    await setThemeViaToggle(page, 'light');
+
+    // Create Luxury Penthouse category
+    await page.getByRole('button', { name: /Add Room Category/i }).click();
+    await page.getByLabel('Category Name').fill('Luxury Penthouse');
+    await page.getByLabel(/Nightly Flat Rate \(PHP\)/i).fill('8500');
+    await page.getByLabel('Max Guests').fill('4');
+    await page
+      .getByLabel('Description')
+      .fill('Top-floor corner suite with private terrace');
+    await page.getByRole('button', { name: 'balcony' }).click();
+    await page.getByRole('button', { name: 'bathtub' }).click();
+    await page.getByRole('button', { name: /Save Category/i }).click();
+
+    await expect(
+      page.getByRole('heading', { name: 'Luxury Penthouse' }),
+    ).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText('₱8,500.00 / night')).toBeVisible();
+
+    // Assign a physical room on Floor Plan so inventory > 0
+    await page
+      .getByRole('link', { name: /Assign Rooms on Floor Plan/i })
+      .click();
+    await page.waitForURL(/\/admin\/setup\/floor-plan/);
+    await expect(
+      page.getByRole('heading', { name: 'Floor-Plan Editor' }),
+    ).toBeVisible();
+
+    await page.getByRole('button', { name: 'Add Room' }).click();
+    await page.locator('#ed-room-cat').selectOption({ label: 'Luxury Penthouse' });
+    await page.getByRole('button', { name: 'Save Floor Plan' }).click();
+    await expect(page.getByText(/Saved Ground Floor \(\d+ rooms\)\./)).toBeVisible({
+      timeout: 35_000,
+    });
+
+    // Unauthenticated guest sees Luxury Penthouse live on /book
+    const guestContext = await browser.newContext();
+    const guestPage = await guestContext.newPage();
+    await guestPage.goto('/book');
+    await expect(
+      guestPage.getByRole('heading', { name: 'Luxury Penthouse' }),
+    ).toBeVisible({ timeout: 25_000 });
+    await expect(guestPage.getByText('₱17,000.00').first()).toBeVisible();
+
+    await guestContext.close();
   });
 });

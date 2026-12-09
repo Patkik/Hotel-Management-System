@@ -1,17 +1,24 @@
 process.env.NO_PROXY = '127.0.0.1,localhost,169.254.169.254,metadata.google.internal';
 process.env.no_proxy = '127.0.0.1,localhost,169.254.169.254,metadata.google.internal';
+process.env.NO_GCE_CHECK = 'true';
+process.env.METADATA_SERVER_DETECTION = 'none';
 delete process.env.http_proxy;
 delete process.env.https_proxy;
 delete process.env.HTTP_PROXY;
 delete process.env.HTTPS_PROXY;
 
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
 import type { StaffRole } from '@hms/domain';
+import * as allFunctions from '../src/index';
 
 export const PROJECT_ID = process.env.GCLOUD_PROJECT ?? 'demo-hms';
-export const FUNCTIONS_BASE_URL = `http://127.0.0.1:5001/${PROJECT_ID}/us-central1`;
+export const FUNCTIONS_BASE_URL =
+  process.env.HMS_FUNCTIONS_IN_PROCESS === '1'
+    ? `http://127.0.0.1:${process.env.HMS_INPROCESS_HTTP_PORT ?? '5099'}/${PROJECT_ID}/us-central1`
+    : `http://127.0.0.1:5001/${PROJECT_ID}/us-central1`;
 
 export function ensureAdminApp() {
   if (getApps().length === 0) {
@@ -22,6 +29,10 @@ export function ensureAdminApp() {
     auth: getAuth(),
   };
 }
+
+const tokenCache = new Map<string, string>();
+const decodedTokenCache = new Map<string, DecodedIdToken>();
+const ensuredUsers = new Set<string>();
 
 export async function clearEmulatorFirestore(): Promise<void> {
   const host = process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080';
@@ -37,16 +48,31 @@ export async function clearEmulatorFirestore(): Promise<void> {
 export async function getEmulatorIdToken(
   uid: string,
   claims?: { role: StaffRole; propertyId: string } | { role: 'guest' },
+  opts?: { forceRefresh?: boolean },
 ): Promise<string> {
+  const canUseCache = !opts?.forceRefresh && claims !== undefined;
+  const cacheKey = `${uid}:${JSON.stringify(claims ?? null)}`;
+  if (canUseCache) {
+    const cached = tokenCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
   const { auth } = ensureAdminApp();
   const email = `${uid}@casamabini.test`;
   const password = 'password123';
-  try {
-    await auth.getUser(uid);
-  } catch {
-    await auth.createUser({ uid, email, password });
+  if (!ensuredUsers.has(uid) || opts?.forceRefresh) {
+    try {
+      await auth.getUser(uid);
+    } catch {
+      await auth.createUser({ uid, email, password });
+    }
+    ensuredUsers.add(uid);
   }
-  await auth.setCustomUserClaims(uid, claims ?? null);
+  if (claims !== undefined || opts?.forceRefresh) {
+    await auth.setCustomUserClaims(uid, claims ?? null);
+  }
 
   const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '127.0.0.1:9099';
   const res = await fetch(
@@ -61,6 +87,9 @@ export async function getEmulatorIdToken(
     throw new Error(`Auth emulator signInWithPassword failed: ${res.status} ${await res.text()}`);
   }
   const json = (await res.json()) as { idToken: string };
+  if (canUseCache) {
+    tokenCache.set(cacheKey, json.idToken);
+  }
   return json.idToken;
 }
 
@@ -81,6 +110,42 @@ export async function invokeCallable<TReq, TRes>(
   data: TReq,
   idToken?: string,
 ): Promise<TRes> {
+  if (process.env.HMS_FUNCTIONS_IN_PROCESS === '1') {
+    const registry = allFunctions as Record<
+      string,
+      { run?: (request: CallableRequest<TReq>) => Promise<TRes> }
+    >;
+    const fn = registry[functionName];
+    if (!fn?.run) {
+      throw new Error(`Unknown or non-callable function: ${functionName}`);
+    }
+
+    let authCtx: CallableRequest<TReq>['auth'] = undefined;
+    if (idToken) {
+      let decoded = decodedTokenCache.get(idToken);
+      if (!decoded) {
+        const { auth } = ensureAdminApp();
+        decoded = await auth.verifyIdToken(idToken);
+        decodedTokenCache.set(idToken, decoded);
+      }
+      authCtx = {
+        uid: decoded.uid,
+        token: decoded,
+        rawToken: idToken,
+      };
+    }
+
+    try {
+      return await fn.run({ data, auth: authCtx } as unknown as CallableRequest<TReq>);
+    } catch (err) {
+      if (err instanceof HttpsError) {
+        const status = err.code.toUpperCase().replace(/-/g, '_');
+        throw new CallableInvokeError(status, err.message, err.httpErrorCode?.status ?? 500);
+      }
+      throw err;
+    }
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };

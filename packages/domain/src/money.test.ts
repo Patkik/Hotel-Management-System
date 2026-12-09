@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertCentavos,
   formatPhpFromCentavos,
+  parsePhpToCentavos,
   quoteTotalCentavos,
   sumCentavos,
 } from './money';
@@ -33,5 +34,15 @@ describe('PHP integer centavo money helpers', () => {
     expect(formatPhpFromCentavos(350_000)).toBe('₱3,500.00');
     expect(formatPhpFromCentavos(12_345_678)).toBe('₱123,456.78');
     expect(formatPhpFromCentavos(5)).toBe('₱0.05');
+  });
+
+  it('parsePhpToCentavos parses strict peso strings into exact integer centavos without floats', () => {
+    expect(parsePhpToCentavos('8500')).toBe(850_000);
+    expect(parsePhpToCentavos('8,500.50')).toBe(850_050);
+    expect(parsePhpToCentavos(' 2800.5 ')).toBe(280_050);
+    expect(() => parsePhpToCentavos('-100')).toThrow(RangeError);
+    expect(() => parsePhpToCentavos('100.123')).toThrow(RangeError);
+    expect(() => parsePhpToCentavos('abc')).toThrow(RangeError);
+    expect(() => parsePhpToCentavos('')).toThrow(RangeError);
   });
 });

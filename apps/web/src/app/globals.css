@@ -1,58 +1,453 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  /* 60-30-10 Ermita Architectural Ledger Tokens — Light (OKLCH, Hue 212 deg) */
+  --hms-canvas: oklch(0.972 0.006 212);
+  --hms-surface: oklch(0.992 0.003 212);
+  --hms-surface-subtle: oklch(0.946 0.008 212);
+  --hms-surface-hover: oklch(0.918 0.016 212);
+
+  --hms-border-card: oklch(0.51 0.018 212);
+  --hms-border-strong: oklch(0.41 0.022 212);
+  --hms-border-divider: oklch(0.81 0.012 212);
+
+  --hms-ink: oklch(0.20 0.018 212);
+  --hms-ink-muted: oklch(0.42 0.018 212);
+  --hms-ink-placeholder: oklch(0.45 0.018 212);
+
+  --hms-brand: oklch(0.38 0.068 212);
+  --hms-brand-hover: oklch(0.31 0.060 212);
+  --hms-brand-soft: oklch(0.93 0.020 212);
+  --hms-brand-ink: oklch(0.37 0.068 212);
+  --hms-luxury-gold: oklch(0.47 0.095 72);
+
+  /* 5 Reserved Room Status Colors — Light */
+  --hms-status-vacant-bg: #ECFDF5;
+  --hms-status-vacant-ink: #065F46;
+  --hms-status-vacant-border: #059669;
+  --hms-status-vacant-stroke: #10B981;
+
+  --hms-status-occupied-bg: #EFF6FF;
+  --hms-status-occupied-ink: #1E40AF;
+  --hms-status-occupied-border: #2563EB;
+  --hms-status-occupied-stroke: #3B82F6;
+
+  --hms-status-arriving-bg: #FFFBEB;
+  --hms-status-arriving-ink: #92400E;
+  --hms-status-arriving-border: #D97706;
+  --hms-status-arriving-stroke: #F59E0B;
+
+  --hms-status-dirty-bg: #FFF7ED;
+  --hms-status-dirty-ink: #9A3412;
+  --hms-status-dirty-border: #EA580C;
+  --hms-status-dirty-stroke: #F97316;
+
+  --hms-status-ooo-bg: oklch(0.942 0.007 212);
+  --hms-status-ooo-ink: oklch(0.35 0.018 212);
+  --hms-status-ooo-border: oklch(0.51 0.018 212);
+  --hms-status-ooo-stroke: oklch(0.66 0.016 212);
+
+  /* Floor Plan SVG Chrome — Light */
+  --hms-svg-grid: oklch(0.84 0.010 212);
+  --hms-svg-hallway: oklch(0.942 0.007 212);
+  --hms-svg-lobby: oklch(0.93 0.020 212);
+  --hms-svg-element: oklch(0.90 0.012 212);
+  --hms-svg-element-stroke: oklch(0.51 0.018 212);
+  --hms-svg-text: oklch(0.20 0.018 212);
+  --hms-svg-text-muted: oklch(0.36 0.018 212);
+
+  /* Architectural Motion Easing & Duration Tokens */
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out-sine: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+.dark {
+  color-scheme: dark;
+  /* 60-30-10 Ermita Architectural Ledger Tokens — Dark (OKLCH, Hue 212 deg) */
+  --hms-canvas: oklch(0.165 0.014 212);
+  --hms-surface: oklch(0.210 0.016 212);
+  --hms-surface-subtle: oklch(0.255 0.018 212);
+  --hms-surface-hover: oklch(0.300 0.026 212);
+
+  --hms-border-card: oklch(0.56 0.022 212);
+  --hms-border-strong: oklch(0.68 0.022 212);
+  --hms-border-divider: oklch(0.35 0.018 212);
+
+  --hms-ink: oklch(0.955 0.006 212);
+  --hms-ink-muted: oklch(0.815 0.012 212);
+  --hms-ink-placeholder: oklch(0.720 0.014 212);
+
+  --hms-brand: oklch(0.47 0.078 212);
+  --hms-brand-hover: oklch(0.53 0.082 212);
+  --hms-brand-soft: oklch(0.27 0.036 212);
+  --hms-brand-ink: oklch(0.81 0.085 206);
+  --hms-luxury-gold: oklch(0.79 0.095 82);
+
+  /* 5 Reserved Room Status Colors — Dark */
+  --hms-status-vacant-bg: #064E3B;
+  --hms-status-vacant-ink: #A7F3D0;
+  --hms-status-vacant-border: #34D399;
+  --hms-status-vacant-stroke: #34D399;
+
+  --hms-status-occupied-bg: #1E3A8A;
+  --hms-status-occupied-ink: #BFDBFE;
+  --hms-status-occupied-border: #60A5FA;
+  --hms-status-occupied-stroke: #60A5FA;
+
+  --hms-status-arriving-bg: #78350F;
+  --hms-status-arriving-ink: #FDE68A;
+  --hms-status-arriving-border: #FBBF24;
+  --hms-status-arriving-stroke: #FBBF24;
+
+  --hms-status-dirty-bg: #7C2D12;
+  --hms-status-dirty-ink: #FED7AA;
+  --hms-status-dirty-border: #FB923C;
+  --hms-status-dirty-stroke: #FB923C;
+
+  --hms-status-ooo-bg: oklch(0.24 0.016 212);
+  --hms-status-ooo-ink: oklch(0.85 0.010 212);
+  --hms-status-ooo-border: oklch(0.66 0.020 212);
+  --hms-status-ooo-stroke: oklch(0.66 0.020 212);
+
+  /* Floor Plan SVG Chrome — Dark */
+  --hms-svg-grid: oklch(0.32 0.018 212);
+  --hms-svg-hallway: oklch(0.255 0.018 212);
+  --hms-svg-lobby: oklch(0.27 0.036 212);
+  --hms-svg-element: oklch(0.27 0.018 212);
+  --hms-svg-element-stroke: oklch(0.56 0.022 212);
+  --hms-svg-text: oklch(0.955 0.006 212);
+  --hms-svg-text-muted: oklch(0.815 0.012 212);
+}
+
 @theme inline {
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-source-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-bitter), Georgia, serif;
 
-  /* 60-30-10 Calm Philippine Boutique Hotel Tokens */
-  --color-canvas: #FAF9F7;
-  --color-surface: #FFFFFF;
-  --color-border-hairline: #E5E7EB;
-  --color-brand: #0F4C5C;
-  --color-brand-hover: #0B3A47;
-  --color-brand-soft: #E6F0F2;
+  --color-canvas: var(--hms-canvas);
+  --color-surface: var(--hms-surface);
+  --color-surface-subtle: var(--hms-surface-subtle);
+  --color-surface-hover: var(--hms-surface-hover);
 
-  --color-ink: #111827;
-  --color-ink-muted: #4B5563;
+  --color-border-card: var(--hms-border-card);
+  --color-border-strong: var(--hms-border-strong);
+  --color-border-divider: var(--hms-border-divider);
+  --color-border-hairline: var(--hms-border-divider);
+
+  --color-ink: var(--hms-ink);
+  --color-ink-muted: var(--hms-ink-muted);
+  --color-ink-placeholder: var(--hms-ink-placeholder);
+
+  --color-brand: var(--hms-brand);
+  --color-brand-hover: var(--hms-brand-hover);
+  --color-brand-soft: var(--hms-brand-soft);
+  --color-brand-ink: var(--hms-brand-ink);
+  --color-luxury-gold: var(--hms-luxury-gold);
 
   /* 5 Reserved Room Status Colors */
-  --color-status-vacant-bg: #ECFDF5;
-  --color-status-vacant-ink: #065F46;
-  --color-status-vacant-border: #A7F3D0;
+  --color-status-vacant-bg: var(--hms-status-vacant-bg);
+  --color-status-vacant-ink: var(--hms-status-vacant-ink);
+  --color-status-vacant-border: var(--hms-status-vacant-border);
 
-  --color-status-occupied-bg: #EFF6FF;
-  --color-status-occupied-ink: #1E40AF;
-  --color-status-occupied-border: #BFDBFE;
+  --color-status-occupied-bg: var(--hms-status-occupied-bg);
+  --color-status-occupied-ink: var(--hms-status-occupied-ink);
+  --color-status-occupied-border: var(--hms-status-occupied-border);
 
-  --color-status-arriving-bg: #FFFBEB;
-  --color-status-arriving-ink: #92400E;
-  --color-status-arriving-border: #FDE68A;
+  --color-status-arriving-bg: var(--hms-status-arriving-bg);
+  --color-status-arriving-ink: var(--hms-status-arriving-ink);
+  --color-status-arriving-border: var(--hms-status-arriving-border);
 
-  --color-status-dirty-bg: #FFF7ED;
-  --color-status-dirty-ink: #9A3412;
-  --color-status-dirty-border: #FED7AA;
+  --color-status-dirty-bg: var(--hms-status-dirty-bg);
+  --color-status-dirty-ink: var(--hms-status-dirty-ink);
+  --color-status-dirty-border: var(--hms-status-dirty-border);
 
-  --color-status-ooo-bg: #F3F4F6;
-  --color-status-ooo-ink: #374151;
-  --color-status-ooo-border: #D1D5DB;
+  --color-status-ooo-bg: var(--hms-status-ooo-bg);
+  --color-status-ooo-ink: var(--hms-status-ooo-ink);
+  --color-status-ooo-border: var(--hms-status-ooo-border);
 }
 
 @layer base {
   html,
   body {
-    background-color: #FAF9F7;
-    color: #111827;
+    background-color: var(--hms-canvas);
+    color: var(--hms-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
 
+  .dark body {
+    line-height: 1.55;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
+
   :focus-visible {
-    outline: 2px solid #0F4C5C;
+    outline: 2px solid var(--hms-brand-ink);
     outline-offset: 2px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Luxury Landing & Receipt Motion Keyframes (GPU-only transform/opacity/stroke) */
+@keyframes hms-kinetic-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 105%, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hms-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hms-photo-settle {
+  from {
+    opacity: 0;
+    transform: scale(1.055);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes hms-slide-copy-next {
+  from {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hms-slide-copy-prev {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hms-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hms-line-draw {
+  from {
+    stroke-dashoffset: 2400;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes hms-light-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-18deg);
+  }
+}
+
+@keyframes hms-stamp-in {
+  0% {
+    opacity: 0;
+    transform: scale(1.26) rotate(-6.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-5deg);
+  }
+}
+
+@keyframes hms-mask-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.kinetic-reveal {
+  animation: hms-kinetic-reveal 640ms var(--ease-out-expo) both;
+}
+
+.landing-fade-up {
+  animation: hms-fade-up 560ms var(--ease-out-expo) both;
+}
+
+.hero-photo-settle {
+  animation: hms-photo-settle 720ms var(--ease-out-expo) both;
+}
+
+.discover-slide-next {
+  animation: hms-slide-copy-next 360ms var(--ease-out-quint) both;
+}
+
+.discover-slide-prev {
+  animation: hms-slide-copy-prev 360ms var(--ease-out-quint) both;
+}
+
+.popover-reveal {
+  animation: hms-popover-in 180ms var(--ease-out-quart) both;
+}
+
+.line-draw {
+  stroke-dasharray: 2400;
+  stroke-dashoffset: 2400;
+  animation: hms-line-draw 1200ms var(--ease-out-expo) both;
+}
+
+.light-sweep {
+  position: relative;
+  overflow: hidden;
+}
+
+.light-sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.24) 50%,
+    transparent 100%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .light-sweep:hover::after,
+  .light-sweep:focus-visible::after {
+    animation: hms-light-sweep 640ms var(--ease-out-expo) 1;
+  }
+}
+
+.nav-link-underline {
+  position: relative;
+}
+
+.nav-link-underline::after {
+  content: '';
+  position: absolute;
+  left: 0.625rem;
+  right: 0.625rem;
+  bottom: 0.2rem;
+  height: 1.5px;
+  background-color: var(--hms-brand-ink);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 220ms var(--ease-out-quart);
+}
+
+@media (hover: hover) {
+  .nav-link-underline:hover::after,
+  .nav-link-underline:focus-visible::after {
+    transform: scaleX(1);
+  }
+}
+
+.stamp-in {
+  animation: hms-stamp-in 420ms var(--ease-out-expo) both;
+}
+
+.mask-reveal {
+  animation: hms-mask-reveal 620ms var(--ease-out-expo) both;
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
+}
+
+/* Printable Philippine Receipts (A4/Letter Folio & 80mm Thermal POS) */
+@page {
+  margin: 8mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body > *:not([data-print-receipt-root]),
+  .no-print {
+    display: none !important;
+  }
+
+  #hms-print-portal[data-print-receipt-root] {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 auto !important;
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #hms-print-portal[data-print-receipt-root][data-print-format="a4"] {
+    max-width: 190mm !important;
+    margin: 0 auto !important;
+    padding: 6mm !important;
+    font-size: 11pt !important;
+    line-height: 1.45 !important;
+  }
+
+  #hms-print-portal[data-print-receipt-root][data-print-format="thermal_80mm"] {
+    width: 74mm !important;
+    max-width: 80mm !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    font-size: 9pt !important;
+    line-height: 1.35 !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -63,5 +458,10 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .light-sweep::after {
+    animation: none !important;
+    opacity: 0 !important;
   }
 }

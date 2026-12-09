@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { AvailabilityDoc, RoomCategoryDoc } from './contracts';
-import { computeDepositCentavos, computePublicCategoryOffers } from './storefront';
+import { FOLIO_EXTRA_PRESETS, PUBLIC_BOOKING_ADDON_CATALOG } from './constants';
+import type { AvailabilityDoc, RatePlanDoc, RoomCategoryDoc } from './contracts';
+import {
+  computeDepositCentavos,
+  computePublicCategoryOffers,
+  evaluateRatePlanEligibility,
+  resolvePublicBookingAddons,
+} from './storefront';
 
 const CATEGORIES: RoomCategoryDoc[] = [
   {
@@ -156,5 +162,145 @@ describe('computePublicCategoryOffers', () => {
         guests: 2,
       }),
     ).toThrow(RangeError);
+  });
+});
+
+describe('PUBLIC_BOOKING_ADDON_CATALOG & resolvePublicBookingAddons', () => {
+  it('derives catalog pricing strictly from FOLIO_EXTRA_PRESETS in integer centavos and excludes airport_transfer', () => {
+    expect(PUBLIC_BOOKING_ADDON_CATALOG).toHaveLength(3);
+    expect(PUBLIC_BOOKING_ADDON_CATALOG.map((item) => item.category)).toEqual([
+      'breakfast',
+      'extra_bed',
+      'late_checkout',
+    ]);
+    for (const item of PUBLIC_BOOKING_ADDON_CATALOG) {
+      const preset = FOLIO_EXTRA_PRESETS.find((p) => p.category === item.category);
+      expect(preset).toBeDefined();
+      expect(item.unitPriceCentavos).toBe(preset!.defaultUnitPriceCentavos);
+      expect(item.label).toBe(preset!.label);
+    }
+  });
+
+  it('computes exact integer add-on totals sorted deterministically by category', () => {
+    const resolved = resolvePublicBookingAddons([
+      { category: 'late_checkout', quantity: 1 },
+      { category: 'breakfast', quantity: 4 },
+    ]);
+
+    expect(resolved.extrasTotalCentavos).toBe(200000);
+    expect(resolved.items.map((item) => item.category)).toEqual([
+      'breakfast',
+      'late_checkout',
+    ]);
+    expect(resolved.items[0]).toMatchObject({
+      category: 'breakfast',
+      label: 'Filipino / Continental Breakfast',
+      unitPriceCentavos: 35000,
+      quantity: 4,
+      totalCentavos: 140000,
+    });
+  });
+
+  it('rejects duplicate categories, airport_transfer, invalid categories, and out-of-range quantities', () => {
+    expect(() =>
+      resolvePublicBookingAddons([
+        { category: 'breakfast', quantity: 1 },
+        { category: 'breakfast', quantity: 2 },
+      ]),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      resolvePublicBookingAddons([
+        { category: 'airport_transfer' as unknown as 'breakfast', quantity: 1 },
+      ]),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      resolvePublicBookingAddons([{ category: 'breakfast', quantity: 0 }]),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      resolvePublicBookingAddons([{ category: 'extra_bed', quantity: 31 }]),
+    ).toThrow(RangeError);
+  });
+});
+
+describe('evaluateRatePlanEligibility', () => {
+  const flexPlan: RatePlanDoc = {
+    id: 'plan_cat_standard_flex',
+    propertyId: 'prop_demo_manila',
+    categoryId: 'cat_standard',
+    name: 'Flexible Best Available Rate',
+    code: 'FLEX',
+    refundable: true,
+    freeCancelHoursBeforeCheckIn: 24,
+    minAdvanceDays: 0,
+    minLengthOfStay: 1,
+    rateAdjustmentBps: 10000,
+    active: true,
+    sortOrder: 1,
+  };
+
+  const earlyPlan: RatePlanDoc = {
+    id: 'plan_cat_standard_early',
+    propertyId: 'prop_demo_manila',
+    categoryId: 'cat_standard',
+    name: 'Early Bird Saver (10% Off)',
+    code: 'EARLY10',
+    refundable: false,
+    freeCancelHoursBeforeCheckIn: 0,
+    minAdvanceDays: 7,
+    minLengthOfStay: 2,
+    rateAdjustmentBps: 9000,
+    active: true,
+    sortOrder: 2,
+  };
+
+  it('marks FLEX eligible for immediate 1+ night stays and computes exact adjusted total', () => {
+    const result = evaluateRatePlanEligibility({
+      plan: flexPlan,
+      checkIn: '2026-12-08',
+      businessDate: '2026-12-08',
+      nightlyRatesCentavos: [280000, 280000],
+    });
+    expect(result).toEqual({
+      eligible: true,
+      reason: null,
+      adjustedTotalCentavos: 560000,
+    });
+  });
+
+  it('enforces minLengthOfStay and minAdvanceDays on EARLY10', () => {
+    const tooShort = evaluateRatePlanEligibility({
+      plan: earlyPlan,
+      checkIn: '2026-12-20',
+      businessDate: '2026-12-08',
+      nightlyRatesCentavos: [280000],
+    });
+    expect(tooShort.eligible).toBe(false);
+    expect(tooShort.reason).toContain('2+ nights');
+    expect(tooShort.adjustedTotalCentavos).toBe(252000);
+
+    const tooSoon = evaluateRatePlanEligibility({
+      plan: earlyPlan,
+      checkIn: '2026-12-10',
+      businessDate: '2026-12-08',
+      nightlyRatesCentavos: [280000, 280000],
+    });
+    expect(tooSoon.eligible).toBe(false);
+    expect(tooSoon.reason).toContain('7+ days in advance');
+    expect(tooSoon.adjustedTotalCentavos).toBe(504000);
+
+    const eligible = evaluateRatePlanEligibility({
+      plan: earlyPlan,
+      checkIn: '2026-12-15',
+      businessDate: '2026-12-08',
+      nightlyRatesCentavos: [280000, 280000],
+    });
+    expect(eligible).toEqual({
+      eligible: true,
+      reason: null,
+      adjustedTotalCentavos: 504000,
+    });
   });
 });

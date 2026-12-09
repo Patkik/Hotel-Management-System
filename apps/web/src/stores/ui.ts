@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-export type FrontDeskView = 'floor_map' | 'room_grid' | 'tape_chart';
+export type FrontDeskView = 'floor_map' | 'room_grid' | 'tape_chart' | 'arrivals';
 
 interface UiState {
   navCollapsed: boolean;

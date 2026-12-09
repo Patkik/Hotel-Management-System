@@ -1,16 +1,19 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type {
-  CancelPublicStayRequest,
-  CancelPublicStayResponse,
-  CreatePublicBookingCheckoutRequest,
-  CreatePublicBookingCheckoutResponse,
-  CreatePublicStayPaymentSessionRequest,
-  CreatePublicStayPaymentSessionResponse,
-  GetPublicStayRequest,
-  GetPublicStayResponse,
-  SimulateWebhookRequest,
-  SimulateWebhookResponse,
+import {
+  DEFAULT_PROPERTY_ID,
+  type CancelPublicStayRequest,
+  type CancelPublicStayResponse,
+  type CreatePublicBookingCheckoutRequest,
+  type CreatePublicBookingCheckoutResponse,
+  type CreatePublicStayPaymentSessionRequest,
+  type CreatePublicStayPaymentSessionResponse,
+  type GetDevPaymentSessionRequest,
+  type GetDevPaymentSessionResponse,
+  type GetPublicStayRequest,
+  type GetPublicStayResponse,
+  type SimulateWebhookRequest,
+  type SimulateWebhookResponse,
 } from '@hms/domain';
 import {
   CallableInvokeError,
@@ -131,6 +134,10 @@ describe('Public storefront checkout, stay portal ledger & guest cancellation', 
       expect(stayAfterDeposit.payments).toHaveLength(1);
       expect(stayAfterDeposit.payments[0]?.status).toBe('paid');
       expect(stayAfterDeposit.payments[0]?.amountCentavos).toBe(250000);
+      expect(stayAfterDeposit.payments[0]?.providerRef).toBeTruthy();
+      expect(stayAfterDeposit.payments[0]?.receiptNumber).toMatch(/^OR-CM-/);
+      expect(stayAfterDeposit.propertyHeader?.propertyName).toBe('Test Mabini Hotel');
+      expect(stayAfterDeposit.propertyHeader?.tin).toBeTruthy();
       expect(stayAfterDeposit).not.toHaveProperty('roomId');
       expect(stayAfterDeposit).not.toHaveProperty('roomNumber');
       expect(stayAfterDeposit).not.toHaveProperty('floorId');
@@ -397,6 +404,14 @@ describe('Public storefront checkout, stay portal ledger & guest cancellation', 
         paymentOption: 'full',
         idempotencyKey: 'pub-checkin-checkout',
       });
+      await invokeCallable<SimulateWebhookRequest, SimulateWebhookResponse>(
+        'simulatePaymongoWebhook',
+        {
+          sessionId: stay2.sessionId,
+          propertyId: PROP_ID,
+          eventType: 'checkout_session.payment.paid',
+        },
+      );
       await invokeCallable(
         'moveRoom',
         { propertyId: PROP_ID, bookingId: stay2.bookingId, targetRoomId: 'room_201' },
@@ -415,6 +430,152 @@ describe('Public storefront checkout, stay portal ledger & guest cancellation', 
           idempotencyKey: 'pub-cancel-checkedin',
         }),
       ).rejects.toMatchObject({ status: 'FAILED_PRECONDITION' });
+
+      // Public HTTP snapshot endpoint enforces Cache-Control + Staff-Only Room Visualization Firewall
+      const snapshotRes = await fetch(
+        `${FUNCTIONS_BASE_URL}/getPublicStorefrontSnapshot?propertyId=${PROP_ID}&checkIn=2026-12-08&checkOut=2026-12-10`,
+      );
+      expect(snapshotRes.status).toBe(200);
+      expect(snapshotRes.headers.get('cache-control')).toContain('s-maxage=20');
+      const snapshotBody = (await snapshotRes.json()) as {
+        property: { id: string; name: string };
+        categories: unknown[];
+        availability: unknown[];
+        ratePlans: unknown[];
+      };
+      expect(snapshotBody.property.id).toBe(PROP_ID);
+      expect(snapshotBody.categories.length).toBeGreaterThanOrEqual(2);
+      expect(snapshotBody.availability.length).toBeGreaterThan(0);
+      const serializedSnapshot = JSON.stringify(snapshotBody);
+      expect(serializedSnapshot).not.toMatch(/roomNumber|floorId|roomSchedules|stayTokenHash/i);
+      expect(serializedSnapshot).not.toContain('checkedin@example.ph');
+    },
+  );
+
+  it(
+    'auto-seeds prop_demo_manila on an empty emulator in getPublicStorefrontSnapshot while keeping unknown property 404',
+    { timeout: 60_000 },
+    async () => {
+      await clearEmulatorFirestore();
+
+      const unknownRes = await fetch(
+        `${FUNCTIONS_BASE_URL}/getPublicStorefrontSnapshot?propertyId=prop_does_not_exist&checkIn=2026-12-08&checkOut=2026-12-10`,
+      );
+      expect(unknownRes.status).toBe(404);
+
+      const seededRes = await fetch(
+        `${FUNCTIONS_BASE_URL}/getPublicStorefrontSnapshot?propertyId=${DEFAULT_PROPERTY_ID}&checkIn=2026-12-08&checkOut=2026-12-10`,
+      );
+      expect(seededRes.status).toBe(200);
+      const body = (await seededRes.json()) as {
+        property: { id: string; name: string; businessDate?: string };
+        categories: unknown[];
+        availability: unknown[];
+        ratePlans: unknown[];
+      };
+      expect(body.property.id).toBe(DEFAULT_PROPERTY_ID);
+      expect(body.property.businessDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(body.categories).toHaveLength(3);
+      expect(body.ratePlans.length).toBeGreaterThanOrEqual(6);
+
+      const serialized = JSON.stringify(body);
+      expect(serialized).not.toMatch(/roomNumber|floorId|roomSchedules|stayTokenHash/i);
+    },
+  );
+
+  it(
+    'prices pre-booked add-ons authoritatively on the server, enforces idempotency hash, and propagates to stay portal & dev receipt',
+    { timeout: 60_000 },
+    async () => {
+      const reqWithAddons: CreatePublicBookingCheckoutRequest = {
+        propertyId: PROP_ID,
+        categoryId: 'cat_std',
+        checkIn: '2026-12-08',
+        checkOut: '2026-12-10',
+        adults: 2,
+        children: 0,
+        guest: {
+          fullName: 'Gabriela Silang',
+          email: 'gabriela@example.ph',
+          phone: '+639179991122',
+        },
+        addOns: [
+          { category: 'breakfast', quantity: 4 },
+          { category: 'late_checkout', quantity: 1 },
+        ],
+        methodHint: 'gcash',
+        paymentOption: 'deposit_50',
+        idempotencyKey: 'pub-addons-checkout-1',
+      };
+
+      // airport_transfer must be rejected by server boundary validation
+      await expect(
+        invokeCallable('createPublicBookingCheckout', {
+          ...reqWithAddons,
+          addOns: [
+            {
+              category: 'airport_transfer' as unknown as 'breakfast',
+              quantity: 1,
+            },
+          ],
+          idempotencyKey: 'pub-addons-rejected-trip',
+        }),
+      ).rejects.toMatchObject({ status: 'INVALID_ARGUMENT' });
+
+      const checkout = await invokeCallable<
+        CreatePublicBookingCheckoutRequest,
+        CreatePublicBookingCheckoutResponse
+      >('createPublicBookingCheckout', reqWithAddons);
+
+      expect(checkout.roomSubtotalCentavos).toBe(500000);
+      expect(checkout.extrasTotalCentavos).toBe(200000);
+      expect(checkout.totalCentavos).toBe(700000);
+      expect(checkout.checkoutAmountCentavos).toBe(350000);
+      expect(checkout.folioExtras).toHaveLength(2);
+
+      // Mismatched add-ons on the same idempotencyKey must be rejected
+      await expect(
+        invokeCallable('createPublicBookingCheckout', {
+          ...reqWithAddons,
+          addOns: [{ category: 'breakfast', quantity: 1 }],
+        }),
+      ).rejects.toMatchObject({ status: 'FAILED_PRECONDITION' });
+
+      const { db } = ensureAdminApp();
+      const txSnap = await db
+        .collection('properties')
+        .doc(PROP_ID)
+        .collection('transactions')
+        .where('bookingId', '==', checkout.bookingId)
+        .get();
+      const txs = txSnap.docs.map((d) => d.data());
+      expect(txs.some((t) => t.type === 'stay_charge' && t.amountCentavos === 500000)).toBe(true);
+      expect(txs.filter((t) => t.type === 'folio_extra')).toHaveLength(2);
+
+      await invokeCallable<SimulateWebhookRequest, SimulateWebhookResponse>(
+        'simulatePaymongoWebhook',
+        {
+          sessionId: checkout.sessionId,
+          propertyId: PROP_ID,
+          eventType: 'checkout_session.payment.paid',
+        },
+      );
+
+      const stay = await invokeCallable<GetPublicStayRequest, GetPublicStayResponse>(
+        'getPublicStayByToken',
+        { propertyId: PROP_ID, stayToken: checkout.stayToken },
+      );
+      expect(stay.extrasTotalCentavos).toBe(200000);
+      expect(stay.totalCentavos).toBe(700000);
+      expect(stay.paidCentavos).toBe(350000);
+      expect(stay.folioExtras).toHaveLength(2);
+
+      const devSession = await invokeCallable<
+        GetDevPaymentSessionRequest,
+        GetDevPaymentSessionResponse
+      >('getDevPaymentSession', { propertyId: PROP_ID, sessionId: checkout.sessionId });
+      expect(devSession.extrasTotalCentavos).toBe(200000);
+      expect(devSession.folioExtras).toHaveLength(2);
     },
   );
 });

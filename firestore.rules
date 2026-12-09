@@ -1,5 +1,52 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model & Trust Boundaries
+// ===============================================================
+//
+// Authority Source:
+//   Firebase Auth custom claims only (never client-supplied document data):
+//     - request.auth.token.role: 'owner' | 'admin' | 'front_desk' | 'housekeeping' | 'fnb'
+//     - request.auth.token.propertyId: '<propertyId>' | '*' (wildcard restricted to owner/admin)
+//
+// Collection Hierarchy under /properties/{propertyId}:
+//   - /properties/{propertyId} [read: property staff; write: Admin SDK only]
+//       Property metadata, receipt header, businessDate (no guest PII or room numbers).
+//   - Public Catalogs & Category Restrictions [read: public; write: Admin SDK only] (zero guest PII / room numbers):
+//       * roomCategories/{categoryId}
+//       * availability/{categoryDateKey}
+//       * ratePlans/{planId}
+//       * fnbMenu/{itemId}
+//       * functionSpaces/{spaceId}
+//       * spaTreatments/{treatmentId}
+//       * stayRestrictions/{restrictionId}
+//   - All-Property Staff Inventory Catalog [read: property staff; denied to guest/public; write: Admin SDK only] (zero guest PII / room layout):
+//       * stockItems/{itemId}
+//   - Staff-Only Room Visualization & Physical Operations [read: owner/admin/front_desk/housekeeping; denied to fnb/guest/public]:
+//       * floors/{floorId} [write: Admin SDK only]
+//       * rooms/{roomId} [create/delete: false; update: guarded housekeeping/operational transitions; QA inspection fields Admin SDK only]
+//       * roomSchedules/{scheduleId} [write: Admin SDK only]
+//       * workOrders/{workOrderId} [write: Admin SDK only]
+//       * lostFound/{itemId} [write: Admin SDK only]
+//   - Food & Beverage Operations [read: owner/admin/front_desk/fnb; denied to housekeeping/guest/public; write: Admin SDK only]:
+//       * fnbTables/{tableId}
+//       * fnbOrders/{orderId}
+//       * breakfastRedemptions/{redemptionId}
+//   - Front-Desk, CRM, Events, Spa, Governance & Revenue Operations [read: owner/admin/front_desk; denied to fnb/housekeeping/guest/public; write: Admin SDK only]:
+//       * bookings/{bookingId}, holds/{holdId}, paymentSessions/{sessionId}, rateCalendars/{calendarId},
+//         auditLogs/{logId}, transactions/{txId}, auditDays/{businessDate}, keyLogs/{keyLogId}
+//       * guests/{guestId}, groupBlocks/{blockId}, conciergeTickets/{ticketId},
+//         channelConnections/{channelId}, promoCodes/{codeId}
+//       * eventBookings/{eventBookingId}, functionSpaceSlots/{slotId}, spaTherapists/{therapistId},
+//         spaAppointments/{appointmentId}, spaSlotLocks/{lockId}
+//       * stockMovements/{movementId}, shiftHandovers/{handoverId}, ecoLogs/{logId}
+//   - Internal Backend & Financial Cost Records [read: owner/admin; denied to front_desk/fnb/housekeeping/guest/public; write: Admin SDK only]:
+//       * webhookEvents/{eventId}, idempotency/{key}, notificationOutbox/{outboxId},
+//         departmentExpenses/{expenseId}
+//
+// Default deny applies to all unmatched paths and nested subcollections.
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
     function isAuthenticated() {
@@ -8,8 +55,9 @@ service cloud.firestore {
 
     function hasStaffRole() {
       return isAuthenticated()
+        && ('role' in request.auth.token)
         && request.auth.token.role is string
-        && request.auth.token.role in ['owner', 'admin', 'front_desk', 'housekeeping'];
+        && request.auth.token.role in ['owner', 'admin', 'front_desk', 'housekeeping', 'fnb'];
     }
 
     // Wildcard propertyId == '*' is strictly restricted to owner/admin.
@@ -17,6 +65,7 @@ service cloud.firestore {
     function isPropertyStaff(propertyId) {
       return hasStaffRole()
         && propertyId != '*'
+        && ('propertyId' in request.auth.token)
         && request.auth.token.propertyId is string
         && (
           request.auth.token.propertyId == propertyId
@@ -35,6 +84,16 @@ service cloud.firestore {
     function isOperationalStaff(propertyId) {
       return isPropertyStaff(propertyId)
         && request.auth.token.role in ['owner', 'admin', 'front_desk'];
+    }
+
+    function isRoomAccessStaff(propertyId) {
+      return isPropertyStaff(propertyId)
+        && request.auth.token.role in ['owner', 'admin', 'front_desk', 'housekeeping'];
+    }
+
+    function isFnbOperationalStaff(propertyId) {
+      return isPropertyStaff(propertyId)
+        && request.auth.token.role in ['owner', 'admin', 'front_desk', 'fnb'];
     }
 
     function isHousekeeping(propertyId) {
@@ -63,15 +122,20 @@ service cloud.firestore {
           'assignedHousekeeperUid',
           'notes'
         ])
-        && request.resource.data.housekeepingStatus in ['dirty', 'cleaning', 'ready', 'out_of_order']
+        && (!changed.hasAny(['housekeepingStatus'])
+          || (resource.data.housekeepingStatus != 'out_of_order'
+            && request.resource.data.housekeepingStatus in ['dirty', 'cleaning', 'ready']))
         && (!changed.hasAny(['housekeepingUpdatedBy'])
           || request.resource.data.housekeepingUpdatedBy == request.auth.uid)
         && (!changed.hasAny(['housekeepingUpdatedAt'])
           || request.resource.data.housekeepingUpdatedAt == request.time)
         && (!changed.hasAny(['assignedHousekeeperUid'])
           || request.resource.data.assignedHousekeeperUid == null
-          || request.resource.data.assignedHousekeeperUid is string)
-        && (!changed.hasAny(['notes']) || request.resource.data.notes is string);
+          || (request.resource.data.assignedHousekeeperUid is string
+            && request.resource.data.assignedHousekeeperUid.size() <= 128))
+        && (!changed.hasAny(['notes'])
+          || (request.resource.data.notes is string
+            && request.resource.data.notes.size() <= 2000));
     }
 
     match /properties/{propertyId} {
@@ -90,25 +154,84 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // Staff-only physical floor plans, rooms, and schedules.
-      match /floors/{floorId} {
+      match /ratePlans/{planId} {
+        allow read: if true;
+        allow write: if false;
+      }
+
+      // Public dining & room-service menu catalog (zero guest PII or room numbers).
+      match /fnbMenu/{itemId} {
+        allow read: if true;
+        allow write: if false;
+      }
+
+      // Public non-PII event venue catalog, spa treatment menu, and category-level stay restrictions.
+      match /functionSpaces/{spaceId} {
+        allow read: if true;
+        allow write: if false;
+      }
+
+      match /spaTreatments/{treatmentId} {
+        allow read: if true;
+        allow write: if false;
+      }
+
+      match /stayRestrictions/{restrictionId} {
+        allow read: if true;
+        allow write: if false;
+      }
+
+      // All-property staff inventory catalog (SKU/par-level counts for housekeeping linen/minibar & F&B pantry; zero guest PII or room layout).
+      match /stockItems/{itemId} {
         allow read: if isPropertyStaff(propertyId);
         allow write: if false;
       }
 
+      // Staff-only physical floor plans, rooms, schedules, work orders, and lost & found (denied to fnb, guest, and public).
+      match /floors/{floorId} {
+        allow read: if isRoomAccessStaff(propertyId);
+        allow write: if false;
+      }
+
       match /rooms/{roomId} {
-        allow read: if isPropertyStaff(propertyId);
+        allow read: if isRoomAccessStaff(propertyId);
         allow create, delete: if false;
         allow update: if (isHousekeeping(propertyId) && isValidHousekeepingSelfUpdate())
           || (isOperationalStaff(propertyId) && isValidOperationalRoomUpdate());
       }
 
       match /roomSchedules/{scheduleId} {
-        allow read: if isPropertyStaff(propertyId);
+        allow read: if isRoomAccessStaff(propertyId);
         allow write: if false;
       }
 
-      // Operational collections (denied to housekeeping, guests, and unauthenticated clients).
+      match /workOrders/{workOrderId} {
+        allow read: if isRoomAccessStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /lostFound/{itemId} {
+        allow read: if isRoomAccessStaff(propertyId);
+        allow write: if false;
+      }
+
+      // Food & Beverage operational collections (denied to housekeeping, guest, and unauthenticated clients).
+      match /fnbTables/{tableId} {
+        allow read: if isFnbOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /fnbOrders/{orderId} {
+        allow read: if isFnbOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /breakfastRedemptions/{redemptionId} {
+        allow read: if isFnbOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      // Operational collections (denied to fnb, housekeeping, guests, and unauthenticated clients).
       match /bookings/{bookingId} {
         allow read: if isOperationalStaff(propertyId);
         allow write: if false;
@@ -134,13 +257,103 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // Internal backend deduplication collections (admin/owner read-only; Admin SDK writes).
+      match /transactions/{txId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /auditDays/{businessDate} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /keyLogs/{keyLogId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /guests/{guestId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /groupBlocks/{blockId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /conciergeTickets/{ticketId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /channelConnections/{channelId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /promoCodes/{codeId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /eventBookings/{eventBookingId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /functionSpaceSlots/{slotId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /spaTherapists/{therapistId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /spaAppointments/{appointmentId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /spaSlotLocks/{lockId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /stockMovements/{movementId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /shiftHandovers/{handoverId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      match /ecoLogs/{logId} {
+        allow read: if isOperationalStaff(propertyId);
+        allow write: if false;
+      }
+
+      // Internal backend & financial cost collections (admin/owner read-only; Admin SDK writes).
       match /webhookEvents/{eventId} {
         allow read: if isAdminOrOwner(propertyId);
         allow write: if false;
       }
 
       match /idempotency/{key} {
+        allow read: if isAdminOrOwner(propertyId);
+        allow write: if false;
+      }
+
+      match /notificationOutbox/{outboxId} {
+        allow read: if isAdminOrOwner(propertyId);
+        allow write: if false;
+      }
+
+      match /departmentExpenses/{expenseId} {
         allow read: if isAdminOrOwner(propertyId);
         allow write: if false;
       }

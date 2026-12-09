@@ -20,6 +20,9 @@ Build calm, visual, responsive front-desk and housekeeping interfaces using Next
 3. **Workflow & Accessibility Ergonomics**:
    - Complete core front-desk actions in `<= 3` clicks with URL-driven 520px `Sheet` drawers (`?drawer=...`), `Cmd+K` palette, and `>= 44x44px` tap targets on `/hk`.
    - Support both `PointerSensor` and `KeyboardSensor` on `dnd-kit` drag-and-drop.
+4. **Interactive Button Signifiers & Tactile Affordance**:
+   - Frame every clickable `<button>`, tab, filter pill, KPI card, and action link clearly (`border-b-2`, `#64748B`/`#475569` secondary or `#94A3B8` ghost boundary vs static `#E5E7EB` cards, elevation shadow, `font-semibold`, `active:translate-y-px`, and `focus-visible` ring).
+   - Keep decorative button cues (`Filter`, `Active`, `Open`) `aria-hidden="true"` so accessible names stay stable, and use `transition-[background-color,border-color,box-shadow,transform]` instead of `transition-all` so `disabled:opacity-50` never fades mid-hydration.
 
 ## Verification
 
