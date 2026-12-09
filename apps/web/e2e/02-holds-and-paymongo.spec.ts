@@ -1,19 +1,10 @@
 import { expect, test } from '@playwright/test';
-import {
-  assertNoSeriousOrCriticalA11y,
-  loginAsEmulatorRole,
-  resetEmulatorState,
-} from './helpers';
+import { assertNoSeriousOrCriticalA11y, loginAsEmulatorRole } from './helpers';
 
 test.describe('Holds Board & PayMongo Simulator', () => {
-  test.beforeEach(async () => {
-    await resetEmulatorState();
-  });
-
   test('creates Messenger hold in <= 3 clicks, simulates payment paid, and verifies conversion', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
     await loginAsEmulatorRole(page, 'Front Desk');
 
     await page.getByRole('link', { name: 'Holds' }).click();
@@ -52,9 +43,8 @@ test.describe('Holds Board & PayMongo Simulator', () => {
     await expect(
       page.getByRole('heading', { name: 'PayMongo API v2 Sandbox Simulator' }),
     ).toBeVisible();
-    const simMain = page.getByRole('main');
-    await expect(simMain.getByText(/₱/)).toBeVisible({ timeout: 35_000 });
-    await expect(simMain.getByText(/^hold:/)).toBeVisible({ timeout: 35_000 });
+    await expect(page.getByText(/₱/)).toBeVisible();
+    await expect(page.getByText(/^hold:/)).toBeVisible();
 
     await assertNoSeriousOrCriticalA11y(page, '/dev/paymongo-simulator/[sessionId]');
 

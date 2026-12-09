@@ -18,20 +18,13 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { requireStaff } from '../auth/rbac';
 import { FieldValue, Timestamp, db } from '../firebase';
 import { defaultPaymentGateway } from '../payments/paymongoClient';
-import { logStructured } from '../observability/logger';
 import {
-  assertBusinessDayNotLocked,
-  auditDayRef,
-  checkIdempotencySnap,
   computeNightsOrThrow,
-  computeRequestHash,
   loadCategoryRateRules,
   parseSchema,
   quoteStayNightsCentavos,
   txGetAllSorted,
   writeAuditLog,
-  writeIdempotencyCompleted,
-  writeIdempotencyInProgress,
 } from '../transactions/slotLock';
 
 async function expireSingleHold(
@@ -132,41 +125,44 @@ export const createHold = onCall(async (request): Promise<CreateHoldResponse> =>
   const catRef = propRef.collection('roomCategories').doc(input.categoryId);
   const roomRef = input.roomId ? propRef.collection('rooms').doc(input.roomId) : null;
   const idemRef = propRef.collection('idempotency').doc(input.idempotencyKey);
-  const requestHash = computeRequestHash({
-    operation: 'createHold',
-    propertyId: input.propertyId,
-    categoryId: input.categoryId,
-    roomId: input.roomId,
-    checkIn: input.checkIn,
-    checkOut: input.checkOut,
-    channel: input.channel,
-    guestName: input.guestName,
-    guestContact: input.guestContact,
-    ttlMinutes: input.ttlMinutes ?? 60,
-    methodHint: input.methodHint ?? 'qrph',
-  });
 
-  const prePropSnap = await propRef.get();
-  if (!prePropSnap.exists) {
-    throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
+  const existingIdem = await idemRef.get();
+  if (existingIdem.exists) {
+    return existingIdem.data()!.result as CreateHoldResponse;
   }
-  const preBusinessDate = (prePropSnap.data() as PropertyDoc).businessDate;
 
   const holdRef = propRef.collection('holds').doc();
   const sessionRef = propRef.collection('paymentSessions').doc();
+
+  const [prePropSnap, preCatSnap] = await Promise.all([propRef.get(), catRef.get()]);
+  if (!prePropSnap.exists) {
+    throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
+  }
+  if (!preCatSnap.exists) {
+    throw new HttpsError('not-found', `Room category '${input.categoryId}' not found`);
+  }
+  const preCat = preCatSnap.data() as RoomCategoryDoc;
+  const quote = quoteStayNightsCentavos(preCat.baseRateCentavos, nights, rules);
+  const amountCentavos = quote.totalCentavos;
   const methodHint = input.methodHint ?? 'qrph';
+
+  const gatewayOutput = await defaultPaymentGateway.createCheckoutSession({
+    propertyId: input.propertyId,
+    sessionId: sessionRef.id,
+    targetType: 'hold',
+    targetId: holdRef.id,
+    amountCentavos,
+    currency: CURRENCY,
+    methodHint,
+    description: `${preCat.name} Hold (${input.checkIn} to ${input.checkOut})`,
+  });
+
   const ttlMinutes = input.ttlMinutes ?? 60;
   const expiresAtMs = Date.now() + ttlMinutes * 60_000;
   const expiresAtTs = Timestamp.fromMillis(expiresAtMs);
 
-  const phase1 = await db.runTransaction(async (tx) => {
-    const refsToRead: DocumentReference[] = [
-      idemRef,
-      propRef,
-      catRef,
-      auditDayRef(propRef, preBusinessDate),
-      auditDayRef(propRef, input.checkIn),
-    ];
+  return db.runTransaction(async (tx) => {
+    const refsToRead: DocumentReference[] = [idemRef, propRef, catRef];
     if (roomRef) refsToRead.push(roomRef);
     for (const dateKey of nights) {
       refsToRead.push(propRef.collection('availability').doc(`${input.categoryId}_${dateKey}`));
@@ -176,31 +172,14 @@ export const createHold = onCall(async (request): Promise<CreateHoldResponse> =>
     }
 
     const snaps = await txGetAllSorted(tx, refsToRead);
-    const cached = checkIdempotencySnap<CreateHoldResponse>(
-      snaps.get(idemRef.path)!,
-      requestHash,
-    );
-    if (cached) {
-      return { kind: 'cached' as const, response: cached };
+    const idemSnap = snaps.get(idemRef.path)!;
+    if (idemSnap.exists) {
+      return idemSnap.data()!.result as CreateHoldResponse;
     }
 
     const propSnap = snaps.get(propRef.path)!;
-    if (!propSnap.exists) {
-      throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-    }
     const catSnap = snaps.get(catRef.path)!;
-    if (!catSnap.exists) {
-      throw new HttpsError('not-found', `Room category '${input.categoryId}' not found`);
-    }
     const property = propSnap.data() as PropertyDoc;
-    if (property.businessDate !== preBusinessDate) {
-      throw new HttpsError(
-        'aborted',
-        'Property business date changed concurrently; please retry createHold',
-      );
-    }
-    await assertBusinessDayNotLocked(tx, propRef, preBusinessDate, snaps);
-    await assertBusinessDayNotLocked(tx, propRef, input.checkIn, snaps);
     const category = catSnap.data() as RoomCategoryDoc;
 
     if (roomRef) {
@@ -228,9 +207,6 @@ export const createHold = onCall(async (request): Promise<CreateHoldResponse> =>
         }
       }
     }
-
-    const quote = quoteStayNightsCentavos(category.baseRateCentavos, nights, rules);
-    const amountCentavos = quote.totalCentavos;
 
     for (let i = 0; i < nights.length; i++) {
       const dateKey = nights[i]!;
@@ -299,7 +275,7 @@ export const createHold = onCall(async (request): Promise<CreateHoldResponse> =>
       currency: CURRENCY,
       status: 'active',
       paymentSessionId: sessionRef.id,
-      checkoutUrl: null,
+      checkoutUrl: gatewayOutput.checkoutUrl,
       bookingId: null,
       expiresAt: expiresAtTs,
       createdByUid: staff.uid,
@@ -313,23 +289,34 @@ export const createHold = onCall(async (request): Promise<CreateHoldResponse> =>
       targetType: 'hold',
       targetId: holdRef.id,
       provider: 'paymongo',
-      paymongoSessionId: '',
+      paymongoSessionId: gatewayOutput.paymongoSessionId,
       methodHint,
       amountCentavos,
       currency: CURRENCY,
-      status: 'creating',
-      checkoutUrl: '',
+      status: 'pending',
+      checkoutUrl: gatewayOutput.checkoutUrl,
       idempotencyKey: `hold_${input.idempotencyKey}`,
       paidAt: null,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    writeIdempotencyInProgress(tx, idemRef, {
+    const response: CreateHoldResponse = {
+      holdId: holdRef.id,
+      amountCentavos,
+      currency: CURRENCY,
+      status: 'active',
+      expiresAtMs,
+      paymentSessionId: sessionRef.id,
+      checkoutUrl: gatewayOutput.checkoutUrl,
+    };
+
+    tx.set(idemRef, {
       key: input.idempotencyKey,
       uid: staff.uid,
       operation: 'createHold',
-      requestHash,
+      result: response,
+      createdAt: FieldValue.serverTimestamp(),
     });
 
     writeAuditLog(tx, input.propertyId, {
@@ -344,114 +331,8 @@ export const createHold = onCall(async (request): Promise<CreateHoldResponse> =>
       },
     });
 
-    return {
-      kind: 'reserved' as const,
-      amountCentavos,
-      categoryName: category.name,
-    };
+    return response;
   });
-
-  if (phase1.kind === 'cached') {
-    return phase1.response;
-  }
-
-  let gatewayOutput: { paymongoSessionId: string; checkoutUrl: string };
-  try {
-    gatewayOutput = await defaultPaymentGateway.createCheckoutSession({
-      propertyId: input.propertyId,
-      sessionId: sessionRef.id,
-      targetType: 'hold',
-      targetId: holdRef.id,
-      amountCentavos: phase1.amountCentavos,
-      currency: CURRENCY,
-      methodHint,
-      description: `${phase1.categoryName} Hold (${input.checkIn} to ${input.checkOut})`,
-    });
-  } catch (err) {
-    // Compensating rollback: release hold slots + remove in-progress idempotency
-    await db.runTransaction(async (tx) => {
-      const refsToRead: DocumentReference[] = [holdRef, sessionRef, idemRef];
-      for (const dateKey of nights) {
-        refsToRead.push(propRef.collection('availability').doc(`${input.categoryId}_${dateKey}`));
-        if (input.roomId) {
-          refsToRead.push(propRef.collection('roomSchedules').doc(`${input.roomId}_${dateKey}`));
-        }
-      }
-      const snaps = await txGetAllSorted(tx, refsToRead);
-      const holdSnap = snaps.get(holdRef.path);
-      if (holdSnap?.exists && holdSnap.data()?.status === 'active') {
-        for (const dateKey of nights) {
-          const availRef = propRef.collection('availability').doc(`${input.categoryId}_${dateKey}`);
-          const availSnap = snaps.get(availRef.path);
-          if (availSnap?.exists) {
-            const activeHolds = Number(availSnap.data()?.activeHolds ?? 0);
-            tx.update(availRef, { activeHolds: Math.max(0, activeHolds - 1) });
-          }
-          if (input.roomId) {
-            const schedRef = propRef.collection('roomSchedules').doc(`${input.roomId}_${dateKey}`);
-            const schedSnap = snaps.get(schedRef.path);
-            if (schedSnap?.exists && schedSnap.data()?.holdId === holdRef.id) {
-              tx.delete(schedRef);
-            }
-          }
-        }
-        tx.update(holdRef, {
-          status: 'cancelled',
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      }
-      if (snaps.get(sessionRef.path)?.exists) {
-        tx.update(sessionRef, {
-          status: 'failed',
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      }
-      if (snaps.get(idemRef.path)?.exists) {
-        tx.delete(idemRef);
-      }
-    });
-    logStructured('error', 'Hold gateway checkout failed; inventory released', {
-      propertyId: input.propertyId,
-      operation: 'createHold',
-      holdId: holdRef.id,
-      sessionId: sessionRef.id,
-      outcome: 'error',
-      errorCode: err instanceof Error ? err.name : 'GATEWAY_ERROR',
-    });
-    throw new HttpsError('unavailable', 'Payment gateway unavailable; hold was released');
-  }
-
-  const response: CreateHoldResponse = {
-    holdId: holdRef.id,
-    amountCentavos: phase1.amountCentavos,
-    currency: CURRENCY,
-    status: 'active',
-    expiresAtMs,
-    paymentSessionId: sessionRef.id,
-    checkoutUrl: gatewayOutput.checkoutUrl,
-  };
-
-  await db.runTransaction(async (tx) => {
-    tx.update(holdRef, {
-      checkoutUrl: gatewayOutput.checkoutUrl,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(sessionRef, {
-      status: 'pending',
-      paymongoSessionId: gatewayOutput.paymongoSessionId,
-      checkoutUrl: gatewayOutput.checkoutUrl,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeIdempotencyCompleted(tx, idemRef, {
-      key: input.idempotencyKey,
-      uid: staff.uid,
-      operation: 'createHold',
-      requestHash,
-      result: response,
-    });
-  });
-
-  return response;
 });
 
 export const cancelHold = onCall(async (request): Promise<CancelHoldResponse> => {
@@ -469,19 +350,9 @@ export const cancelHold = onCall(async (request): Promise<CancelHoldResponse> =>
   const sessionRef = preHold.paymentSessionId
     ? propRef.collection('paymentSessions').doc(preHold.paymentSessionId)
     : null;
-  const idemKey = input.idempotencyKey ? `cancel_hold_${input.idempotencyKey}` : null;
-  const idemRef = idemKey ? propRef.collection('idempotency').doc(idemKey) : null;
-  const requestHash = computeRequestHash({
-    operation: 'cancelHold',
-    propertyId: input.propertyId,
-    holdId: input.holdId,
-  });
 
   return db.runTransaction(async (tx) => {
-    const refsToRead: DocumentReference[] = [
-      ...(idemRef ? [idemRef] : []),
-      holdRef,
-    ];
+    const refsToRead: DocumentReference[] = [holdRef];
     if (sessionRef) refsToRead.push(sessionRef);
     for (const dateKey of nights) {
       refsToRead.push(propRef.collection('availability').doc(`${preHold.categoryId}_${dateKey}`));
@@ -491,13 +362,6 @@ export const cancelHold = onCall(async (request): Promise<CancelHoldResponse> =>
     }
 
     const snaps = await txGetAllSorted(tx, refsToRead);
-    if (idemRef) {
-      const cached = checkIdempotencySnap<CancelHoldResponse>(
-        snaps.get(idemRef.path)!,
-        requestHash,
-      );
-      if (cached) return cached;
-    }
     const holdSnap = snaps.get(holdRef.path)!;
     if (!holdSnap.exists) {
       throw new HttpsError('not-found', `Hold '${input.holdId}' not found`);
@@ -551,22 +415,10 @@ export const cancelHold = onCall(async (request): Promise<CancelHoldResponse> =>
       },
     });
 
-    const response: CancelHoldResponse = {
+    return {
       holdId: hold.id,
       status: 'cancelled',
     };
-
-    if (idemRef && idemKey) {
-      writeIdempotencyCompleted(tx, idemRef, {
-        key: idemKey,
-        uid: staff.uid,
-        operation: 'cancelHold',
-        requestHash,
-        result: response,
-      });
-    }
-
-    return response;
   });
 });
 
@@ -592,27 +444,19 @@ export const expireHoldsNow = onCall(async (request): Promise<ExpireHoldsNowResp
   return { expiredCount };
 });
 
-export const expireHolds = onSchedule(
-  {
-    schedule: 'every 2 minutes',
-    retryCount: 2,
-    minBackoffSeconds: 15,
-    maxBackoffSeconds: 60,
-  },
-  async () => {
-    const nowTs = Timestamp.now();
-    const propsSnap = await db.collection('properties').get();
+export const expireHolds = onSchedule('every 5 minutes', async () => {
+  const nowTs = Timestamp.now();
+  const propsSnap = await db.collection('properties').get();
 
-    for (const propDoc of propsSnap.docs) {
-      const expiredSnap = await propDoc.ref
-        .collection('holds')
-        .where('status', '==', 'active')
-        .where('expiresAt', '<=', nowTs)
-        .get();
+  for (const propDoc of propsSnap.docs) {
+    const expiredSnap = await propDoc.ref
+      .collection('holds')
+      .where('status', '==', 'active')
+      .where('expiresAt', '<=', nowTs)
+      .get();
 
-      for (const holdDoc of expiredSnap.docs) {
-        await expireSingleHold(propDoc.id, holdDoc.id, 'scheduler');
-      }
+    for (const holdDoc of expiredSnap.docs) {
+      await expireSingleHold(propDoc.id, holdDoc.id, 'scheduler');
     }
-  },
-);
+  }
+});

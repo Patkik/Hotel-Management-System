@@ -8,7 +8,8 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "node scripts/dev.mjs",
+    "dev": "npm run build --workspace=@hms/revenue && npm run build --workspace=@hms/domain && npm run dev --workspace=@hms/web",
+    "start": "npm run start --workspace=@hms/web",
     "check:agent": "node scripts/check-agent-config.mjs",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspace=@hms/revenue && npm run typecheck --workspace=@hms/domain && npm run typecheck --workspace=@hms/functions && npm run typecheck --workspace=@hms/web",
@@ -21,7 +22,6 @@
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@firebase/rules-unit-testing": "^6.0.0",
-    "@next/eslint-plugin-next": "^15.5.29",
     "eslint": "^9.39.5",
     "firebase-tools": "^15.38.1",
     "globals": "^17.15.0",

@@ -1,9 +1,9 @@
-import type { CURRENCY, PaymentMethodHint, PaymentTargetType } from '@hms/domain';
+import type { CURRENCY, PaymentMethodHint } from '@hms/domain';
 
 export interface CheckoutSessionInput {
   propertyId: string;
   sessionId: string;
-  targetType: PaymentTargetType;
+  targetType: 'booking' | 'hold';
   targetId: string;
   amountCentavos: number;
   currency: typeof CURRENCY;
@@ -18,23 +18,6 @@ export interface CheckoutSessionOutput {
   checkoutUrl: string;
 }
 
-export interface RefundInput {
-  propertyId: string;
-  refundId: string;
-  paymentSessionId: string;
-  paymongoSessionId: string;
-  paymongoPaymentId?: string | null;
-  amountCentavos: number;
-  currency: typeof CURRENCY;
-  reason: string;
-}
-
-export interface RefundOutput {
-  refundId: string;
-  providerRefundId: string;
-  status: 'succeeded' | 'pending';
-}
-
 export interface WebhookSignatureInput {
   signatureHeader: string;
   rawBody: Buffer;
@@ -47,18 +30,16 @@ export interface ParsedWebhookEvent {
   eventId: string;
   eventType: 'checkout_session.payment.paid' | 'payment.paid' | 'payment.failed' | 'unknown';
   providerSessionId: string | null;
-  providerPaymentId?: string | null;
   metadata: {
     propertyId?: string;
     sessionId?: string;
-    targetType?: PaymentTargetType;
+    targetType?: 'booking' | 'hold';
     targetId?: string;
   };
 }
 
 export interface PaymentGateway {
   createCheckoutSession(input: CheckoutSessionInput): Promise<CheckoutSessionOutput>;
-  createRefund(input: RefundInput): Promise<RefundOutput>;
   verifyWebhookSignature(input: WebhookSignatureInput): boolean;
   parseWebhookEvent(rawBody: Buffer): ParsedWebhookEvent;
 }

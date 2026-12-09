@@ -3,325 +3,262 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useQueryClient } from '@tanstack/react-query';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { toast } from 'sonner';
-import {
-  selectHousekeepingQueue,
-  type HousekeepingQueueTab,
-  type HousekeepingStatus,
-  type RoomDoc,
-} from '@hms/domain';
 import { CheckCircle2, Flame, LogOut, Sparkles, UserCheck } from 'lucide-react';
+import { toast } from 'sonner';
+import type { HousekeepingStatus, RoomDoc } from '@hms/domain';
 import { useAuthSession } from '@/hooks/useAuthSession';
-import { propertyQueryKeys, usePropertyLive } from '@/hooks/usePropertyLive';
-import { getFirebaseClient } from '@/lib/firebase';
-import { cn, getErrorMessage } from '@/lib/utils';
-import { Badge } from '@/components/ui/badge';
+import { usePropertyLive } from '@/hooks/usePropertyLive';
+import { getFirebaseClient, isLocalSandboxMode } from '@/lib/firebase';
+import { updateSandboxRoomHousekeeping } from '@/lib/localSandbox';
+import { cn, getErrorMessage, HOUSEKEEPING_STATUS_META } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { ThemeToggle } from '@/components/ui/ThemeToggle';
-import { LocaleToggle } from '@/components/i18n/LocaleProvider';
+import { BrownoutBanner } from '@/components/shell/BrownoutBanner';
 
-export default function HousekeepingMobilePage() {
+type HkTab = 'my_rooms' | 'rush_arrivals' | 'all_dirty';
+
+export default function HousekeepingPage() {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const { user, role, propertyId, loading, signOut } = useAuthSession();
-  const liveData = usePropertyLive(
-    propertyId,
-    role,
-    !loading && Boolean(user) && role !== 'fnb',
-  );
-  const [activeTab, setActiveTab] = useState<HousekeepingQueueTab>('all_dirty');
-  const [busyRoomId, setBusyRoomId] = useState<string | null>(null);
+  const [tab, setTab] = useState<HkTab>('all_dirty');
+  const [updatingRoomId, setUpdatingRoomId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!loading && (!user || !role)) {
       router.replace('/login');
-      return;
-    }
-    if (!loading && role === 'fnb') {
-      router.replace('/fnb');
     }
   }, [loading, role, router, user]);
 
-  const businessDate = liveData.property?.businessDate ?? '2026-12-08';
-  const checkInTime = liveData.property?.checkInTime ?? '14:00';
+  const liveData = usePropertyLive(
+    propertyId,
+    role,
+    !loading && Boolean(user) && Boolean(role),
+  );
+
+  const businessDate = liveData.property?.businessDate ?? '2026-12-07';
 
   const rushRoomIds = useMemo(() => {
     const ids = new Set<string>();
     for (const sched of liveData.roomSchedules) {
       if (
         sched.dateKey === businessDate &&
-        sched.lockType === 'booking' &&
-        sched.status === 'confirmed'
+        (sched.status === 'confirmed' || sched.status === 'held')
       ) {
         ids.add(sched.roomId);
       }
     }
-    for (const b of liveData.bookings) {
-      if (
-        b.roomId &&
-        b.checkIn === businessDate &&
-        (b.status === 'confirmed' || b.status === 'pending_payment')
-      ) {
-        ids.add(b.roomId);
-      }
-    }
     return ids;
-  }, [businessDate, liveData.bookings, liveData.roomSchedules]);
+  }, [businessDate, liveData.roomSchedules]);
 
-  const categoryNameMap = useMemo(
-    () => new Map(liveData.categories.map((c) => [c.id, c.name])),
-    [liveData.categories],
-  );
-
-  const queueItems = useMemo(
-    () =>
-      selectHousekeepingQueue({
-        rooms: liveData.rooms,
-        rushRoomIds,
-        currentUid: user?.uid ?? null,
-        tab: activeTab,
-      }),
-    [activeTab, liveData.rooms, rushRoomIds, user?.uid],
-  );
-
-  const handleTransition = async (
-    room: RoomDoc,
-    nextStatus: Exclude<HousekeepingStatus, 'out_of_order'>,
-  ) => {
-    if (!user) return;
-    setBusyRoomId(room.id);
-    const roomsKey = propertyQueryKeys.rooms(propertyId);
-    const previous =
-      queryClient.getQueryData<RoomDoc[]>(roomsKey) ?? liveData.rooms;
-
-    // Optimistic cache update
-    queryClient.setQueryData<RoomDoc[]>(roomsKey, (old) =>
-      (old ?? previous).map((r) =>
-        r.id === room.id
-          ? {
-              ...r,
-              housekeepingStatus: nextStatus,
-              housekeepingUpdatedBy: user.uid,
-              housekeepingUpdatedAt: new Date(),
-            }
-          : r,
-      ),
+  const visibleRooms = useMemo(() => {
+    if (!user) return [];
+    if (tab === 'my_rooms') {
+      const assigned = liveData.rooms.filter(
+        (r) => r.assignedHousekeeperUid === user.uid,
+      );
+      return assigned.length > 0 ? assigned : liveData.rooms;
+    }
+    if (tab === 'rush_arrivals') {
+      return liveData.rooms.filter(
+        (r) => rushRoomIds.has(r.id) && r.housekeepingStatus !== 'out_of_order',
+      );
+    }
+    return liveData.rooms.filter(
+      (r) =>
+        r.housekeepingStatus === 'dirty' || r.housekeepingStatus === 'cleaning',
     );
+  }, [liveData.rooms, rushRoomIds, tab, user]);
 
+  const handleTransition = async (room: RoomDoc, next: HousekeepingStatus) => {
+    if (!user) return;
+    setUpdatingRoomId(room.id);
     try {
-      const { db } = getFirebaseClient();
-      await updateDoc(doc(db, 'properties', propertyId, 'rooms', room.id), {
-        housekeepingStatus: nextStatus,
-        housekeepingUpdatedBy: user.uid,
-        housekeepingUpdatedAt: serverTimestamp(),
-      });
-      toast.success(`Room ${room.roomNumber} marked ${nextStatus}.`);
+      if (isLocalSandboxMode()) {
+        await updateSandboxRoomHousekeeping(propertyId, room.id, next, user.uid);
+      } else {
+        const { db } = getFirebaseClient();
+        await updateDoc(doc(db, 'properties', propertyId, 'rooms', room.id), {
+          housekeepingStatus: next,
+          housekeepingUpdatedBy: user.uid,
+          housekeepingUpdatedAt: serverTimestamp(),
+        });
+      }
+      toast.success(`Room ${room.roomNumber} marked ${next}.`);
     } catch (err) {
-      queryClient.setQueryData(roomsKey, previous);
       toast.error(getErrorMessage(err));
     } finally {
-      setBusyRoomId(null);
+      setUpdatingRoomId(null);
     }
   };
 
   if (loading || !user || !role) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-ink-muted">
-        Loading housekeeping queue...
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF9F7] text-sm text-[#4B5563]">
+        Loading housekeeping board...
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-canvas text-ink pb-24">
-      <header className="sticky top-0 z-20 border-b border-border-card bg-surface px-4 py-3">
-        <div className="mx-auto flex max-w-lg items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold text-ink">
-              Housekeeping Turnover
-            </h1>
-            <p className="truncate text-xs text-ink-muted tabular-nums">
-              {liveData.property?.name ?? 'Casa Mabini'} · {businessDate}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <LocaleToggle />
-            <ThemeToggle className="min-h-[44px] min-w-[44px]" compact />
-            {role !== 'housekeeping' && (
-              <Link
-                href="/admin/housekeeping"
-                className="inline-flex min-h-[44px] items-center rounded-md border border-border-strong bg-surface-subtle px-3 text-xs font-semibold text-ink hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink"
-              >
-                Admin Board
-              </Link>
-            )}
-            <Button
-              type="button"
-              size="touch"
-              variant="ghost"
-              aria-label="Sign out"
-              onClick={async () => {
-                await signOut();
-                router.replace('/login');
-              }}
+    <div className="flex min-h-screen flex-col bg-[#FAF9F7] pb-24 text-[#111827]">
+      <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[#E5E7EB] bg-white px-4">
+        <div>
+          <h1 className="text-base font-semibold text-[#111827]">
+            Housekeeping Turnover
+          </h1>
+          <p className="text-xs text-[#4B5563] tabular-nums">
+            {businessDate} · Role: {role.replace('_', ' ')}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {role !== 'housekeeping' ? (
+            <Link
+              href="/admin/front-desk"
+              className="inline-flex min-h-[44px] items-center rounded-md border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#111827]"
             >
-              <LogOut className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </div>
+              Front Desk
+            </Link>
+          ) : null}
+          <Button
+            variant="secondary"
+            size="touch"
+            aria-label="Sign out"
+            onClick={() => void signOut().then(() => router.replace('/login'))}
+          >
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+          </Button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-lg space-y-3 p-4">
-        {queueItems.length === 0 ? (
-          <div className="rounded-xl border border-border-card bg-surface p-6 text-center space-y-3">
-            <CheckCircle2
-              className="mx-auto h-8 w-8 text-brand-ink"
-              aria-hidden="true"
-            />
-            <p className="text-sm font-medium text-ink">
-              {activeTab === 'my_rooms'
-                ? 'No rooms are currently assigned to your account.'
-                : activeTab === 'rush'
-                  ? 'No rush arrivals waiting for turnaround right now.'
-                  : 'All active rooms are marked ready.'}
-            </p>
-            {activeTab !== 'all_dirty' && (
-              <Button
-                type="button"
-                size="touch"
-                variant="secondary"
-                onClick={() => setActiveTab('all_dirty')}
-              >
-                View All Dirty
-              </Button>
-            )}
+      <BrownoutBanner
+        isFromCache={liveData.isFromCache}
+        isOffline={liveData.isOffline}
+        syncError={liveData.syncError}
+      />
+
+      <main className="mx-auto w-full max-w-xl flex-1 space-y-3 p-4">
+        {visibleRooms.length === 0 ? (
+          <div className="rounded-xl border border-[#E5E7EB] bg-white p-8 text-center text-sm text-[#4B5563]">
+            All rooms in this view are clean and ready.
           </div>
         ) : (
-          queueItems.map(({ room, isRush, isAssignedToMe }) => (
-            <article
-              key={room.id}
-              aria-label={`Room ${room.roomNumber}`}
-              className="rounded-xl border border-border-card bg-surface p-4 shadow-xs space-y-3"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-lg font-semibold text-ink tabular-nums">
+          visibleRooms.map((room) => {
+            const meta = HOUSEKEEPING_STATUS_META[room.housekeepingStatus];
+            const isOutOfOrder = room.housekeepingStatus === 'out_of_order';
+            const isRush = rushRoomIds.has(room.id);
+
+            return (
+              <article
+                key={room.id}
+                className="rounded-xl border border-[#E5E7EB] bg-white p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-xl font-bold text-[#111827] tabular-nums">
                       Room {room.roomNumber}
                     </span>
-                    <span className="text-xs text-ink-muted tabular-nums">
+                    <span className="text-xs text-[#4B5563] tabular-nums">
                       Floor {room.floorNumber}
                     </span>
-                    {isRush && (
-                      <Badge variant="danger">
-                        <Flame className="mr-1 h-3 w-3" aria-hidden="true" />
-                        Arrival {checkInTime}
-                      </Badge>
-                    )}
-                    {isAssignedToMe && (
-                      <Badge variant="brand">Assigned to me</Badge>
-                    )}
+                    {isRush ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-xs font-medium text-[#92400E]">
+                        <Flame className="h-3 w-3" aria-hidden="true" />
+                        <span>Rush</span>
+                      </span>
+                    ) : null}
                   </div>
-                  <p className="text-xs text-ink-muted">
-                    {categoryNameMap.get(room.categoryId) ?? room.categoryId}
-                  </p>
+                  <span
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium',
+                      meta.bgClass,
+                      meta.textClass,
+                      meta.borderClass,
+                    )}
+                  >
+                    {meta.label}
+                  </span>
                 </div>
 
-                <Badge
-                  variant={
-                    room.housekeepingStatus === 'ready'
-                      ? 'success'
-                      : room.housekeepingStatus === 'cleaning'
-                        ? 'brand'
-                        : 'warning'
-                  }
-                >
-                  {room.housekeepingStatus === 'ready'
-                    ? 'Ready'
-                    : room.housekeepingStatus === 'cleaning'
-                      ? 'Cleaning'
-                      : 'Dirty'}
-                </Badge>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                {(['dirty', 'cleaning', 'ready'] as const).map((statusOption) => {
-                  const isCurrent = room.housekeepingStatus === statusOption;
-                  const label =
-                    statusOption === 'dirty'
-                      ? 'Dirty'
-                      : statusOption === 'cleaning'
-                        ? 'Cleaning'
-                        : 'Ready';
-                  return (
+                {isOutOfOrder ? (
+                  <p className="text-xs text-[#4B5563]">
+                    Out of Order — only Front Desk or Admin can reopen this room.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2">
                     <Button
-                      key={statusOption}
-                      type="button"
+                      variant={
+                        room.housekeepingStatus === 'dirty' ? 'primary' : 'secondary'
+                      }
                       size="touch"
-                      variant={isCurrent ? 'primary' : 'secondary'}
-                      disabled={busyRoomId === room.id || isCurrent}
-                      onClick={() => handleTransition(room, statusOption)}
+                      disabled={updatingRoomId === room.id}
+                      onClick={() => void handleTransition(room, 'dirty')}
                     >
-                      {label}
+                      Dirty
                     </Button>
-                  );
-                })}
-              </div>
-            </article>
-          ))
+                    <Button
+                      variant={
+                        room.housekeepingStatus === 'cleaning'
+                          ? 'primary'
+                          : 'secondary'
+                      }
+                      size="touch"
+                      disabled={updatingRoomId === room.id}
+                      onClick={() => void handleTransition(room, 'cleaning')}
+                    >
+                      Cleaning
+                    </Button>
+                    <Button
+                      variant={
+                        room.housekeepingStatus === 'ready' ? 'primary' : 'secondary'
+                      }
+                      size="touch"
+                      disabled={updatingRoomId === room.id}
+                      onClick={() => void handleTransition(room, 'ready')}
+                    >
+                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                      <span>Ready</span>
+                    </Button>
+                  </div>
+                )}
+              </article>
+            );
+          })
         )}
       </main>
 
+      {/* Mobile Bottom Navigation Bar (>= 44x44px tap targets) */}
       <nav
         aria-label="Housekeeping views"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-border-card bg-surface px-2 py-2 shadow-[0_-2px_8px_rgba(15,23,42,0.06)]"
+        className="fixed inset-x-0 bottom-0 z-30 flex border-t border-[#E5E7EB] bg-white"
       >
-        <div className="mx-auto grid max-w-lg grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('all_dirty')}
-            aria-current={activeTab === 'all_dirty' ? 'page' : undefined}
-            className={cn(
-              'flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold shadow-xs transition-[background-color,border-color,box-shadow,transform] active:translate-y-px focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer',
-              activeTab === 'all_dirty'
-                ? 'border-brand-hover bg-brand text-white'
-                : 'border-border-strong bg-surface-subtle text-ink hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink',
-            )}
-          >
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
-            All Dirty
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('rush')}
-            aria-current={activeTab === 'rush' ? 'page' : undefined}
-            className={cn(
-              'flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold shadow-xs transition-[background-color,border-color,box-shadow,transform] active:translate-y-px focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer',
-              activeTab === 'rush'
-                ? 'border-brand-hover bg-brand text-white'
-                : 'border-border-strong bg-surface-subtle text-ink hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink',
-            )}
-          >
-            <Flame className="h-4 w-4" aria-hidden="true" />
-            Rush Arrivals
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('my_rooms')}
-            aria-current={activeTab === 'my_rooms' ? 'page' : undefined}
-            className={cn(
-              'flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold shadow-xs transition-[background-color,border-color,box-shadow,transform] active:translate-y-px focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer',
-              activeTab === 'my_rooms'
-                ? 'border-brand-hover bg-brand text-white'
-                : 'border-border-strong bg-surface-subtle text-ink hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink',
-            )}
-          >
-            <UserCheck className="h-4 w-4" aria-hidden="true" />
-            My Rooms
-          </button>
-        </div>
+        {(
+          [
+            { id: 'my_rooms', label: 'My Rooms', icon: UserCheck },
+            { id: 'rush_arrivals', label: 'Rush Arrivals', icon: Flame },
+            { id: 'all_dirty', label: 'All Dirty', icon: Sparkles },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                'flex min-h-[56px] flex-1 flex-col items-center justify-center gap-1 text-xs font-medium cursor-pointer',
+                active
+                  ? 'bg-[#E6F0F2] text-[#0F4C5C]'
+                  : 'text-[#4B5563] hover:bg-[#FAF9F7]',
+              )}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </nav>
     </div>
   );

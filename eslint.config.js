@@ -1,5 +1,4 @@
 import js from '@eslint/js';
-import nextPlugin from '@next/eslint-plugin-next';
 import { defineConfig } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
@@ -11,7 +10,6 @@ export default defineConfig(
       '**/dist/**',
       '**/lib/**',
       '**/.next/**',
-      '**/.next-*/**',
       'apps/web/next-env.d.ts',
       'apps/web/out/**',
       'apps/web/playwright-report/**',
@@ -21,16 +19,6 @@ export default defineConfig(
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
-  {
-    plugins: {
-      '@next/next': nextPlugin,
-    },
-    settings: {
-      next: {
-        rootDir: 'apps/web/',
-      },
-    },
-  },
   {
     files: ['**/*.{js,mjs,cjs,ts,tsx}'],
     languageOptions: {
@@ -52,15 +40,12 @@ export default defineConfig(
     },
   },
   {
-    files: ['apps/web/**/*.{js,jsx,ts,tsx}'],
+    files: ['apps/web/**/*.{ts,tsx}'],
     languageOptions: {
       globals: {
         ...globals.browser,
         ...globals.node,
       },
-    },
-    rules: {
-      ...nextPlugin.flatConfig.coreWebVitals.rules,
     },
   },
 );

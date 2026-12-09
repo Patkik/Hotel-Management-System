@@ -2,7 +2,6 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './e2e',
-  // E2E specs share the single demo property (prop_demo_manila) and call resetEmulatorState().
   fullyParallel: false,
   workers: 1,
   forbidOnly: Boolean(process.env.CI),

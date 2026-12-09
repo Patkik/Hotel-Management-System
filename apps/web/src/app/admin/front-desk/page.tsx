@@ -7,7 +7,6 @@ import { toast } from 'sonner';
 import {
   PLACEMENT_TAGS,
   type BookingDoc,
-  type MovePricingMode,
   type PlacementTag,
 } from '@hms/domain';
 import { useAuthSession } from '@/hooks/useAuthSession';
@@ -22,12 +21,10 @@ import {
   type KpiFilterValue,
 } from '@/lib/utils';
 import { StaffShell } from '@/components/shell/StaffShell';
-import { Select } from '@/components/ui/select';
 import { KpiFilterStrip } from '@/components/front-desk/KpiFilterStrip';
 import { FloorPlanMap } from '@/components/front-desk/FloorPlanMap';
 import { RoomStatusGrid } from '@/components/front-desk/RoomStatusGrid';
 import { TapeChart } from '@/components/front-desk/TapeChart';
-import { ArrivalsCheckInDesk } from '@/components/front-desk/ArrivalsCheckInDesk';
 import {
   FrontDeskDrawers,
   parseDrawerParam,
@@ -111,7 +108,7 @@ function FrontDeskContent() {
   }, [pathname, router]);
 
   const handleMoveRoom = useCallback(
-    async (bookingId: string, targetRoomId: string, pricingMode?: MovePricingMode) => {
+    async (bookingId: string, targetRoomId: string) => {
       const targetRoom = liveData.rooms.find((r) => r.id === targetRoomId);
       if (!targetRoom) return;
 
@@ -132,7 +129,6 @@ function FrontDeskContent() {
           propertyId,
           bookingId,
           targetRoomId,
-          ...(pricingMode ? { pricingMode } : {}),
           idempotencyKey: crypto.randomUUID(),
         });
         toast.success(`Assigned to Room ${targetRoom.roomNumber}.`);
@@ -155,7 +151,6 @@ function FrontDeskContent() {
     { id: 'floor_map', label: 'Floor Map' },
     { id: 'room_grid', label: 'Room Grid' },
     { id: 'tape_chart', label: '14-Day Tape Chart' },
-    { id: 'arrivals', label: 'Check-In Desk' },
   ];
 
   return (
@@ -168,11 +163,11 @@ function FrontDeskContent() {
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold text-ink">
-              Front Desk
+            <h1 className="text-xl font-semibold text-[#111827]">
+              Front Desk Command Center
             </h1>
-            <p className="text-sm text-ink-muted">
-              {liveData.property?.name ?? 'Casa Mabini Boutique Hotel'}: live room status, arrivals, and floor map.
+            <p className="text-sm text-[#4B5563]">
+              {liveData.property?.name ?? 'Casa Mabini Boutique Hotel'} — spatial room status and arrivals.
             </p>
           </div>
         </div>
@@ -188,13 +183,13 @@ function FrontDeskContent() {
         {/* Toolbar */}
         <section
           aria-label="Board view and filters"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-card bg-surface p-3"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E5E7EB] bg-white p-3"
         >
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <div
               role="tablist"
               aria-label="Front desk view switcher"
-              className="flex flex-wrap gap-1 rounded-md border border-border-strong bg-surface-subtle p-1"
+              className="inline-flex rounded-md border border-[#E5E7EB] bg-[#FAF9F7] p-0.5"
             >
               {viewTabs.map((tab) => {
                 const active = activeView === tab.id;
@@ -206,10 +201,10 @@ function FrontDeskContent() {
                     aria-selected={active}
                     onClick={() => setActiveView(tab.id)}
                     className={cn(
-                      'rounded-sm border px-3 py-1.5 text-xs font-semibold transition-[background-color,border-color,box-shadow,transform] active:translate-y-px focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer',
+                      'rounded-sm px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
                       active
-                        ? 'border-brand-hover bg-brand text-white shadow-xs'
-                        : 'border-border-divider bg-surface text-ink hover:border-brand-ink hover:text-brand-ink',
+                        ? 'bg-[#0F4C5C] text-white'
+                        : 'text-[#374151] hover:text-[#111827]',
                     )}
                   >
                     {tab.label}
@@ -223,18 +218,18 @@ function FrontDeskContent() {
                 <label htmlFor="fd-floor-select" className="sr-only">
                   Select floor
                 </label>
-                <Select
+                <select
                   id="fd-floor-select"
                   value={activeFloor?.id ?? ''}
                   onChange={(e) => setActiveFloorId(e.target.value)}
-                  className="h-9 text-xs"
+                  className="h-8 rounded-md border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#111827]"
                 >
                   {liveData.floors.map((f) => (
                     <option key={f.id} value={f.id}>
-                      Floor {f.floorNumber}: {f.name}
+                      Floor {f.floorNumber} — {f.name}
                     </option>
                   ))}
-                </Select>
+                </select>
               </div>
             ) : null}
 
@@ -242,11 +237,11 @@ function FrontDeskContent() {
               <label htmlFor="fd-category-select" className="sr-only">
                 Filter by category
               </label>
-              <Select
+              <select
                 id="fd-category-select"
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="h-9 text-xs"
+                className="h-8 rounded-md border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#111827]"
               >
                 <option value="all">All Categories</option>
                 {liveData.categories.map((c) => (
@@ -254,7 +249,7 @@ function FrontDeskContent() {
                     {c.name}
                   </option>
                 ))}
-              </Select>
+              </select>
             </div>
           </div>
 
@@ -272,10 +267,10 @@ function FrontDeskContent() {
                   aria-pressed={active}
                   onClick={() => toggleTag(tag)}
                   className={cn(
-                    'rounded-full border px-3 py-1 text-xs font-semibold shadow-xs transition-[background-color,border-color,box-shadow,transform] active:translate-y-px focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer',
+                    'rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                     active
-                      ? 'border-brand-hover bg-brand text-white'
-                      : 'border-border-strong bg-surface-subtle text-ink hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink',
+                      ? 'border-[#0F4C5C] bg-[#0F4C5C] text-white'
+                      : 'border-[#E5E7EB] bg-[#FAF9F7] text-[#374151] hover:border-[#D1D5DB]',
                   )}
                 >
                   {PLACEMENT_TAG_LABELS[tag]}
@@ -320,25 +315,6 @@ function FrontDeskContent() {
             onMoveRoom={handleMoveRoom}
           />
         ) : null}
-
-        {activeView === 'arrivals' && user ? (
-          <ArrivalsCheckInDesk
-            propertyId={propertyId}
-            actorUid={user.uid}
-            businessDate={businessDate}
-            property={liveData.property}
-            rooms={liveData.rooms}
-            categories={liveData.categories}
-            bookings={liveData.bookings}
-            holds={liveData.holds}
-            roomSchedules={liveData.roomSchedules}
-            paymentSessions={liveData.paymentSessions}
-            transactions={liveData.transactions}
-            keyLogs={liveData.keyLogs}
-            onOpenBooking={(bookingId) => openDrawer(`booking:${bookingId}`)}
-            onMoveRoom={handleMoveRoom}
-          />
-        ) : null}
       </div>
 
       {user && role ? (
@@ -354,11 +330,6 @@ function FrontDeskContent() {
           categories={liveData.categories}
           bookings={liveData.bookings}
           paymentSessions={liveData.paymentSessions}
-          transactions={liveData.transactions}
-          roomSchedules={liveData.roomSchedules}
-          keyLogs={liveData.keyLogs}
-          auditDays={liveData.auditDays}
-          property={liveData.property}
           onMoveRoom={handleMoveRoom}
         />
       ) : null}
@@ -370,8 +341,8 @@ export default function FrontDeskPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-ink-muted">
-          Loading Front Desk...
+        <div className="flex min-h-screen items-center justify-center bg-[#FAF9F7] text-sm text-[#4B5563]">
+          Loading Front Desk Command Center...
         </div>
       }
     >

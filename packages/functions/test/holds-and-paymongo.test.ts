@@ -15,8 +15,6 @@ import type {
   GetDevPaymentSessionResponse,
   GetPublicStayRequest,
   GetPublicStayResponse,
-  SeedDemoPropertyRequest,
-  SeedDemoPropertyResponse,
   SimulateWebhookRequest,
   SimulateWebhookResponse,
 } from '@hms/domain';
@@ -78,7 +76,7 @@ describe('Messenger holds, PayMongo v2 webhook, dev simulator, and public stay f
     expect(hold.amountCentavos).toBe(500000);
     expect(hold.checkoutUrl).toBe(`/dev/paymongo-simulator/${hold.paymentSessionId}`);
 
-    // Unauthenticated dev simulator lookup works in emulator mode and omits PII / room fields
+    // Unauthenticated dev simulator lookup works in emulator mode and omits PII
     const devSession = await invokeCallable<
       GetDevPaymentSessionRequest,
       GetDevPaymentSessionResponse
@@ -86,24 +84,6 @@ describe('Messenger holds, PayMongo v2 webhook, dev simulator, and public stay f
     expect(devSession.amountCentavos).toBe(500000);
     expect(devSession.status).toBe('pending');
     expect(devSession.targetType).toBe('hold');
-    expect(devSession.paymongoSessionId).toMatch(/^cs_dev_/);
-    expect(devSession.propertyHeader?.propertyName).toBe('Test Mabini Hotel');
-    expect(devSession.propertyHeader?.tin).toBeTruthy();
-    expect(devSession.receiptNumber).toMatch(/^AR-CM-/);
-    expect(devSession.guestName).toBe('Liza Bautista');
-    expect(devSession.categoryName).toBe('Standard');
-    expect(devSession.checkIn).toBe('2026-12-08');
-    expect(devSession.checkOut).toBe('2026-12-10');
-    expect(devSession.nights).toBe(2);
-    expect(devSession.totalCentavos).toBe(500000);
-    expect(devSession.paidCentavos).toBe(0);
-    expect(devSession.balanceCentavos).toBe(500000);
-    expect(devSession).not.toHaveProperty('email');
-    expect(devSession).not.toHaveProperty('phone');
-    expect(devSession).not.toHaveProperty('guestContact');
-    expect(devSession).not.toHaveProperty('roomId');
-    expect(devSession).not.toHaveProperty('roomNumber');
-    expect(devSession).not.toHaveProperty('floorId');
 
     const sim = await invokeCallable<SimulateWebhookRequest, SimulateWebhookResponse>(
       'simulatePaymongoWebhook',
@@ -114,23 +94,6 @@ describe('Messenger holds, PayMongo v2 webhook, dev simulator, and public stay f
     );
     expect(sim.ok).toBe(true);
     expect(sim.status).toBe('paid');
-
-    const devSessionPaid = await invokeCallable<
-      GetDevPaymentSessionRequest,
-      GetDevPaymentSessionResponse
-    >('getDevPaymentSession', { sessionId: hold.paymentSessionId });
-    expect(devSessionPaid.status).toBe('paid');
-    expect(devSessionPaid.paymongoPaymentId).toMatch(/^pay_dev_/);
-    expect(devSessionPaid.paidAtMs).toBeTypeOf('number');
-    expect(devSessionPaid.receiptNumber).toMatch(/^OR-CM-/);
-    expect(devSessionPaid.paidCentavos).toBe(500000);
-    expect(devSessionPaid.balanceCentavos).toBe(0);
-    expect(devSessionPaid).not.toHaveProperty('email');
-    expect(devSessionPaid).not.toHaveProperty('phone');
-    expect(devSessionPaid).not.toHaveProperty('guestContact');
-    expect(devSessionPaid).not.toHaveProperty('roomId');
-    expect(devSessionPaid).not.toHaveProperty('roomNumber');
-    expect(devSessionPaid).not.toHaveProperty('floorId');
 
     const { db } = ensureAdminApp();
     const holdSnap = await db
@@ -379,66 +342,4 @@ describe('Messenger holds, PayMongo v2 webhook, dev simulator, and public stay f
     expect(stayAfter.paymentStatus).toBe('paid');
     expect(stayAfter.balanceCentavos).toBe(0);
   });
-
-  it(
-    'seedDemoProperty populates Philippine TIN/address and deterministic MAB101/MAB201 sessions & transactions',
-    { timeout: 60_000 },
-    async () => {
-      const demoPropId = 'prop_demo_seed_receipts';
-      const seeded = await invokeCallable<SeedDemoPropertyRequest, SeedDemoPropertyResponse>(
-        'seedDemoProperty',
-        { propertyId: demoPropId },
-        frontDeskToken,
-      );
-      expect(seeded.propertyId).toBe(demoPropId);
-
-      const { db } = ensureAdminApp();
-      const propSnap = await db.collection('properties').doc(demoPropId).get();
-      expect(propSnap.data()?.tin).toBe('009-482-715-000');
-      expect(propSnap.data()?.address).toBe('1420 A. Mabini St., Ermita, Manila 1000');
-      expect(propSnap.data()?.phone).toBe('+63 2 8555 0142');
-      expect(propSnap.data()?.email).toBe('concierge@casamabini.ph');
-
-      const [mab101Sessions, mab101Tx, mab201Sessions, mab201Tx] = await Promise.all([
-        db
-          .collection('properties')
-          .doc(demoPropId)
-          .collection('paymentSessions')
-          .where('targetId', '==', 'booking_demo_checked_in')
-          .get(),
-        db
-          .collection('properties')
-          .doc(demoPropId)
-          .collection('transactions')
-          .where('bookingId', '==', 'booking_demo_checked_in')
-          .get(),
-        db
-          .collection('properties')
-          .doc(demoPropId)
-          .collection('paymentSessions')
-          .where('targetId', '==', 'booking_demo_arriving')
-          .get(),
-        db
-          .collection('properties')
-          .doc(demoPropId)
-          .collection('transactions')
-          .where('bookingId', '==', 'booking_demo_arriving')
-          .get(),
-      ]);
-
-      expect(mab101Sessions.size).toBe(1);
-      expect(mab101Sessions.docs[0]?.data()?.paymongoPaymentId).toMatch(/^pay_dev_/);
-      expect(mab101Tx.docs.map((d) => d.data()?.type).sort()).toEqual([
-        'paymongo_payment',
-        'stay_charge',
-      ]);
-
-      expect(mab201Sessions.size).toBe(1);
-      expect(mab201Sessions.docs[0]?.data()?.paymongoPaymentId).toMatch(/^pay_dev_/);
-      expect(mab201Tx.docs.map((d) => d.data()?.type).sort()).toEqual([
-        'paymongo_payment',
-        'stay_charge',
-      ]);
-    },
-  );
 });

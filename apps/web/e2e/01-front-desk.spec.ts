@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { assertNoSeriousOrCriticalA11y, loginAsEmulatorRole } from './helpers';
 
-test.describe('Front Desk (/admin/front-desk)', () => {
+test.describe('Front Desk Command Center (/admin/front-desk)', () => {
   test('/login renders Emulator Role Switcher and passes WCAG 2.2 a11y', async ({
     page,
   }) => {
@@ -202,7 +202,7 @@ test.describe('Front Desk (/admin/front-desk)', () => {
     // Reload and verify assignment persisted in Firestore
     await page.reload();
     await expect(
-      page.getByRole('heading', { name: 'Front Desk', exact: true }),
+      page.getByRole('heading', { name: 'Front Desk Command Center' }),
     ).toBeVisible();
     await page.getByRole('tab', { name: '14-Day Tape Chart' }).click();
     await expect(

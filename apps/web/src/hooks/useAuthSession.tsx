@@ -17,7 +17,14 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { DEFAULT_PROPERTY_ID, STAFF_ROLES, type StaffRole } from '@hms/domain';
-import { getFirebaseClient, isEmulatorMode } from '@/lib/firebase';
+import { getFirebaseClient, isEmulatorMode, isLocalSandboxMode } from '@/lib/firebase';
+import {
+  getSandboxAuthSnapshot,
+  signInSandboxEmail,
+  signOutSandbox,
+  subscribeSandboxAuth,
+  switchSandboxRole,
+} from '@/lib/localSandbox';
 import { hmsCallables } from '@/lib/callables';
 import { getErrorMessage } from '@/lib/utils';
 
@@ -42,72 +49,6 @@ function parseStaffRole(val: unknown): StaffRole | null {
     return val as StaffRole;
   }
   return null;
-}
-
-function readErrorCode(err: unknown): string {
-  if (err && typeof err === 'object' && 'code' in err) {
-    const code = (err as { code?: unknown }).code;
-    if (typeof code === 'string') return code.toLowerCase();
-  }
-  return '';
-}
-
-function isStaleAuthSessionError(err: unknown): boolean {
-  const code = readErrorCode(err);
-  if (
-    code === 'auth/user-not-found' ||
-    code === 'auth/invalid-user-token' ||
-    code === 'auth/user-token-expired' ||
-    code === 'auth/user-disabled' ||
-    code === 'auth/token-expired'
-  ) {
-    return true;
-  }
-  const message = getErrorMessage(err);
-  return /INVALID_REFRESH_TOKEN|USER_NOT_FOUND|TOKEN_EXPIRED/i.test(message);
-}
-
-function isFunctionsUnauthenticatedError(err: unknown): boolean {
-  const code = readErrorCode(err);
-  return code === 'functions/unauthenticated' || code === 'unauthenticated';
-}
-
-function isFunctionsNotFoundError(err: unknown): boolean {
-  const code = readErrorCode(err);
-  return code === 'functions/not-found' || code === 'not-found';
-}
-
-async function createFreshAnonymousUser(
-  auth: ReturnType<typeof getFirebaseClient>['auth'],
-): Promise<User> {
-  try {
-    await firebaseSignOut(auth);
-  } catch {
-    // Best-effort cleanup of stale persisted emulator credentials
-  }
-  const cred = await signInAnonymously(auth);
-  return cred.user;
-}
-
-async function ensureLiveEmulatorUser(
-  auth: ReturnType<typeof getFirebaseClient>['auth'],
-): Promise<User> {
-  if (typeof auth.authStateReady === 'function') {
-    await auth.authStateReady();
-  }
-  const existing = auth.currentUser;
-  if (!existing) {
-    const cred = await signInAnonymously(auth);
-    return cred.user;
-  }
-  try {
-    // Force a refresh against the running Auth Emulator so stale IndexedDB sessions
-    // from prior emulator runs are detected and replaced before calling Cloud Functions.
-    await existing.getIdToken(true);
-    return existing;
-  } catch {
-    return createFreshAnonymousUser(auth);
-  }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -137,8 +78,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setRawPropertyClaim(propClaim);
   }, []);
 
+  const hydrateSandbox = useCallback(() => {
+    const snap = getSandboxAuthSnapshot();
+    if (!snap) {
+      setUser(null);
+      setRole(null);
+      setRawPropertyClaim(null);
+      return;
+    }
+    setUser({ uid: snap.uid, email: snap.email } as User);
+    setRole(snap.role);
+    setRawPropertyClaim(snap.propertyId);
+  }, []);
+
   useEffect(() => {
     setEmulatorMode(isEmulatorMode());
+    if (isLocalSandboxMode()) {
+      hydrateSandbox();
+      setLoading(false);
+      return subscribeSandboxAuth(() => {
+        hydrateSandbox();
+      });
+    }
+
     const { auth } = getFirebaseClient();
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       void (async () => {
@@ -146,36 +108,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           await hydrateClaims(fbUser);
           setError(null);
         } catch (err) {
-          if (fbUser && isStaleAuthSessionError(err)) {
-            try {
-              await firebaseSignOut(auth);
-            } catch {
-              // Ignore cleanup failure for already-invalidated emulator user
-            }
-            setUser(null);
-            setRole(null);
-            setRawPropertyClaim(null);
-            setError(null);
-          } else {
-            setError(getErrorMessage(err));
-          }
+          setError(getErrorMessage(err));
         } finally {
           setLoading(false);
         }
       })();
     });
     return () => unsub();
-  }, [hydrateClaims]);
+  }, [hydrateClaims, hydrateSandbox]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
       setError(null);
+      if (isLocalSandboxMode()) {
+        await signInSandboxEmail(email, password);
+        hydrateSandbox();
+        return;
+      }
       const { auth } = getFirebaseClient();
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
       await cred.user.getIdToken(true);
       await hydrateClaims(cred.user);
     },
-    [hydrateClaims],
+    [hydrateClaims, hydrateSandbox],
   );
 
   const switchEmulatorRole = useCallback(
@@ -186,32 +141,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSwitchingRole(true);
       setError(null);
       try {
-        const { auth, db } = getFirebaseClient();
-        let activeUser = await ensureLiveEmulatorUser(auth);
-
-        try {
-          await hmsCallables.devSetEmulatorRole({
-            role: nextRole,
-            propertyId: targetPropertyId,
-          });
-        } catch (firstErr) {
-          if (isFunctionsUnauthenticatedError(firstErr)) {
-            // Emulator may have restarted or invalidated the UID mid-flight;
-            // sign out stale session, mint a fresh anonymous user, and retry once.
-            activeUser = await createFreshAnonymousUser(auth);
-            await hmsCallables.devSetEmulatorRole({
-              role: nextRole,
-              propertyId: targetPropertyId,
-            });
-          } else if (isFunctionsNotFoundError(firstErr)) {
-            throw new Error(
-              'Emulator Role Switcher failed with 404 (not-found): devSetEmulatorRole is unreachable on the Firebase Functions Emulator. Start or restart the stack with `npm run dev` so @hms/functions is built and loaded.',
-            );
-          } else {
-            throw firstErr;
-          }
+        if (isLocalSandboxMode()) {
+          await switchSandboxRole(nextRole, targetPropertyId);
+          hydrateSandbox();
+          return;
         }
-
+        const { auth, db } = getFirebaseClient();
+        let activeUser = auth.currentUser;
+        if (!activeUser) {
+          const cred = await signInAnonymously(auth);
+          activeUser = cred.user;
+        }
+        await hmsCallables.devSetEmulatorRole({
+          role: nextRole,
+          propertyId: targetPropertyId,
+        });
         await activeUser.getIdToken(true);
         await hydrateClaims(activeUser);
 
@@ -240,14 +184,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setSwitchingRole(false);
       }
     },
-    [hydrateClaims],
+    [hydrateClaims, hydrateSandbox],
   );
 
   const signOut = useCallback(async () => {
+    if (isLocalSandboxMode()) {
+      await signOutSandbox();
+      hydrateSandbox();
+      return;
+    }
     const { auth } = getFirebaseClient();
     await firebaseSignOut(auth);
     await hydrateClaims(null);
-  }, [hydrateClaims]);
+  }, [hydrateClaims, hydrateSandbox]);
 
   const propertyId =
     rawPropertyClaim && rawPropertyClaim !== '*'

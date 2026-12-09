@@ -36,18 +36,12 @@ interface TapeChartProps {
 }
 
 const BAR_STYLES: Record<BookingDoc['status'], string> = {
-  pending_payment:
-    'border-[#D97706] bg-[#FFFBEB] text-[#92400E] dark:border-[#FBBF24] dark:bg-[#78350F] dark:text-[#FDE68A]',
-  confirmed:
-    'border-[#2563EB] bg-[#EFF6FF] text-[#1E40AF] dark:border-[#60A5FA] dark:bg-[#1E3A8A] dark:text-[#BFDBFE]',
-  checked_in:
-    'border-brand-hover bg-brand text-white',
-  checked_out:
-    'border-border-card bg-surface-subtle text-ink-muted',
-  cancelled:
-    'border-[#DC2626] bg-[#FEF2F2] text-[#991B1B] dark:border-[#F87171] dark:bg-[#450A0A] dark:text-[#FCA5A5]',
-  no_show:
-    'border-border-card bg-surface-subtle text-ink-muted',
+  pending_payment: 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]',
+  confirmed: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1E40AF]',
+  checked_in: 'border-[#0F4C5C] bg-[#0F4C5C] text-white',
+  checked_out: 'border-[#D1D5DB] bg-[#F3F4F6] text-[#374151]',
+  cancelled: 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]',
+  no_show: 'border-[#D1D5DB] bg-[#F3F4F6] text-[#374151]',
 };
 
 function DraggableBookingBar({
@@ -91,7 +85,7 @@ function DraggableBookingBar({
         onSelectBooking(bar.bookingId);
       }}
       className={cn(
-        'absolute top-1.5 bottom-1.5 flex items-center justify-between gap-1.5 overflow-hidden rounded-md border px-2 text-xs font-semibold shadow-xs transition-[background-color,border-color,box-shadow,transform] hover:brightness-95 focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer',
+        'absolute top-1.5 bottom-1.5 flex items-center justify-between gap-1.5 overflow-hidden rounded-md border px-2 text-xs font-medium shadow-2xs transition-opacity cursor-pointer',
         BAR_STYLES[bar.status],
         isDragging ? 'opacity-40' : 'opacity-100',
       )}
@@ -130,28 +124,26 @@ function DroppableRoomLane({
     <div
       ref={setNodeRef}
       className={cn(
-        'flex border-b border-border-divider last:border-b-0',
-        row.kind === 'unassigned'
-          ? 'bg-[#FFFBEB]/70 dark:bg-[#78350F]/25'
-          : 'bg-surface',
-        isOver && isRoomRow ? 'bg-brand-soft' : '',
+        'flex border-b border-[#E5E7EB] last:border-b-0',
+        row.kind === 'unassigned' ? 'bg-[#FFFBEB]/60' : 'bg-white',
+        isOver && isRoomRow ? 'bg-[#E6F0F2]' : '',
       )}
     >
       {/* Row Header */}
-      <div className="flex w-44 shrink-0 flex-col justify-center border-r border-border-divider px-3 py-2">
+      <div className="flex w-44 shrink-0 flex-col justify-center border-r border-[#E5E7EB] px-3 py-2">
         {isRoomRow ? (
           <>
-            <span className="text-sm font-semibold text-ink tabular-nums">
+            <span className="text-sm font-semibold text-[#111827] tabular-nums">
               Room {row.room!.roomNumber}
             </span>
-            <span className="truncate text-xs text-ink-muted">{categoryName}</span>
+            <span className="truncate text-xs text-[#4B5563]">{categoryName}</span>
           </>
         ) : (
           <>
-            <span className="text-xs font-semibold text-[#92400E] dark:text-[#FDE68A]">
+            <span className="text-xs font-semibold text-[#92400E]">
               Unassigned Arrivals
             </span>
-            <span className="truncate text-xs text-ink-muted">{categoryName}</span>
+            <span className="truncate text-xs text-[#4B5563]">{categoryName}</span>
           </>
         )}
       </div>
@@ -161,7 +153,7 @@ function DroppableRoomLane({
         {dateKeys.map((dk) => (
           <div
             key={dk}
-            className="flex-1 border-r border-border-divider/70 last:border-r-0"
+            className="flex-1 border-r border-[#E5E7EB]/70 last:border-r-0"
           />
         ))}
         {row.bars.map((bar) => (
@@ -230,17 +222,17 @@ export function TapeChart({
   };
 
   return (
-    <div className="rounded-lg border border-border-card bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-divider px-4 py-3">
+    <div className="rounded-lg border border-[#E5E7EB] bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] px-4 py-3">
         <div>
-          <h2 className="text-base font-semibold text-ink">
+          <h2 className="text-base font-semibold text-[#111827]">
             14-Day Tape Chart
           </h2>
-          <p className="text-xs text-ink-muted">
+          <p className="text-xs text-[#4B5563]">
             Drag unassigned arrivals or bookings onto a room row to assign or move rooms.
           </p>
         </div>
-        <span className="tabular-nums text-xs text-ink-muted">
+        <span className="tabular-nums text-xs text-[#4B5563]">
           {layout.startDate} to {layout.endDate}
         </span>
       </div>
@@ -254,15 +246,15 @@ export function TapeChart({
         <div className="overflow-x-auto">
           <div className="min-w-[920px]">
             {/* Date Header */}
-            <div className="flex border-b border-border-divider bg-surface-subtle">
-              <div className="w-44 shrink-0 border-r border-border-divider px-3 py-2 text-xs font-semibold text-ink-muted">
+            <div className="flex border-b border-[#E5E7EB] bg-[#FAF9F7]">
+              <div className="w-44 shrink-0 border-r border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#4B5563]">
                 Room / Lane
               </div>
               <div className="flex flex-1">
                 {layout.dateKeys.map((dk) => (
                   <div
                     key={dk}
-                    className="flex-1 border-r border-border-divider/70 px-1 py-2 text-center text-[11px] font-medium text-ink tabular-nums last:border-r-0"
+                    className="flex-1 border-r border-[#E5E7EB]/70 px-1 py-2 text-center text-[11px] font-medium text-[#374151] tabular-nums last:border-r-0"
                   >
                     {formatShortDate(dk)}
                   </div>
@@ -272,7 +264,7 @@ export function TapeChart({
 
             {/* Rows */}
             {layout.rows.length === 0 ? (
-              <div className="p-8 text-center text-sm text-ink-muted">
+              <div className="p-8 text-center text-sm text-[#4B5563]">
                 No rooms available for the selected filters.
               </div>
             ) : (
@@ -292,7 +284,7 @@ export function TapeChart({
 
         <DragOverlay>
           {activeBar ? (
-            <div className="rounded-md border border-brand-hover bg-brand px-3 py-1.5 text-xs font-medium text-white shadow-md">
+            <div className="rounded-md border border-[#0F4C5C] bg-[#0F4C5C] px-3 py-1.5 text-xs font-medium text-white shadow-md">
               {activeBar.guestFullName} ({activeBar.confirmationCode})
             </div>
           ) : null}

@@ -85,21 +85,7 @@ export const devSetEmulatorRole = onCall(
       role: input.role,
       propertyId: input.propertyId,
     };
-    try {
-      await auth.setCustomUserClaims(uid, claims);
-    } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/user-not-found') {
-        throw new HttpsError(
-          'unauthenticated',
-          'Emulator auth user no longer exists after emulator restart; sign in again.',
-        );
-      }
-      throw err;
-    }
+    await auth.setCustomUserClaims(uid, claims);
 
     return {
       uid,

@@ -56,7 +56,7 @@ export function FloorPlanMap({
 }: FloorPlanMapProps) {
   if (!floor) {
     return (
-      <div className="flex h-72 items-center justify-center rounded-lg border border-border-card bg-surface p-6 text-sm text-ink-muted">
+      <div className="flex h-72 items-center justify-center rounded-lg border border-[#E5E7EB] bg-white p-6 text-sm text-[#4B5563]">
         No floor plan configured for this property yet.
       </div>
     );
@@ -67,22 +67,22 @@ export function FloorPlanMap({
   const gridSize = floor.gridSize || 20;
 
   return (
-    <div className="rounded-lg border border-border-card bg-surface p-4">
+    <div className="rounded-lg border border-[#E5E7EB] bg-white p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold text-ink">
-            Floor <span className="tabular-nums">{floor.floorNumber}</span>: {floor.name}
+          <h2 className="text-base font-semibold text-[#111827]">
+            Floor <span className="tabular-nums">{floor.floorNumber}</span> — {floor.name}
           </h2>
-          <p className="text-xs text-ink-muted">
+          <p className="text-xs text-[#4B5563]">
             Select any room box to view guest details, update housekeeping, or book.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
           <span>Tags: GF Ground Floor · EL Near Elevator · Q Quiet · ST Street Side</span>
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-md border border-border-card bg-canvas">
+      <div className="overflow-x-auto rounded-md border border-[#E5E7EB] bg-[#FAF9F7]">
         <svg
           viewBox={`0 0 ${floor.gridWidth} ${floor.gridHeight}`}
           className="h-auto min-w-[680px] w-full select-none"
@@ -99,7 +99,7 @@ export function FloorPlanMap({
               <path
                 d={`M ${gridSize} 0 L 0 0 0 ${gridSize}`}
                 fill="none"
-                stroke="var(--hms-svg-grid)"
+                stroke="#E5E7EB"
                 strokeWidth="0.75"
               />
             </pattern>
@@ -125,14 +125,14 @@ export function FloorPlanMap({
                   rx={isDoor ? 2 : 6}
                   fill={
                     isDoor
-                      ? 'var(--hms-brand)'
+                      ? '#0F4C5C'
                       : isHallway
-                        ? 'var(--hms-svg-hallway)'
+                        ? '#F3F4F6'
                         : el.kind === 'lobby'
-                          ? 'var(--hms-svg-lobby)'
-                          : 'var(--hms-svg-element)'
+                          ? '#E6F0F2'
+                          : '#E5E7EB'
                   }
-                  stroke={isDoor ? 'var(--hms-brand-ink)' : 'var(--hms-svg-element-stroke)'}
+                  stroke={isDoor ? '#0F4C5C' : '#D1D5DB'}
                   strokeWidth={1}
                   strokeDasharray={isHallway ? '4 3' : undefined}
                 />
@@ -143,7 +143,7 @@ export function FloorPlanMap({
                     textAnchor="middle"
                     fontSize="11"
                     fontWeight="500"
-                    fill="var(--hms-svg-text-muted)"
+                    fill="#374151"
                   >
                     {renderElementLabel(el)}
                   </text>
@@ -204,7 +204,7 @@ export function FloorPlanMap({
                     y={box.y + 22}
                     fontSize="14"
                     fontWeight="700"
-                    fill="var(--hms-svg-text)"
+                    fill="#111827"
                     className="tabular-nums"
                   >
                     {box.roomNumber}
@@ -225,7 +225,7 @@ export function FloorPlanMap({
                     x={box.x + 10}
                     y={box.y + 40}
                     fontSize="11"
-                    fill="var(--hms-svg-text-muted)"
+                    fill="#374151"
                   >
                     {catDisplay}
                   </text>
@@ -237,7 +237,7 @@ export function FloorPlanMap({
                         y={box.y + 56}
                         fontSize="11"
                         fontWeight="600"
-                        fill="var(--hms-svg-text)"
+                        fill="#111827"
                       >
                         {surname}
                       </text>
@@ -251,7 +251,7 @@ export function FloorPlanMap({
                         y={box.y + box.height - 8}
                         fontSize="10"
                         fontWeight="600"
-                        fill="var(--hms-svg-text-muted)"
+                        fill="#4B5563"
                       >
                         {tagDisplay}
                       </text>

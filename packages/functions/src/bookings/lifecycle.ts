@@ -7,7 +7,6 @@ import {
   ExtendStaySchema,
   generateConfirmationCode,
   InvalidTransitionError,
-  ModifyBookingDatesSchema,
   MoveRoomSchema,
   transitionBooking,
   type BookingActionResponse,
@@ -15,27 +14,19 @@ import {
   type BookingStatus,
   type CreateBookingResponse,
   type ExtendStayResponse,
-  type ModifyBookingDatesResponse,
   type MoveRoomResponse,
   type PaymentStatus,
   type PropertyDoc,
   type RoomCategoryDoc,
   type RoomDoc,
-  type StaffRole,
 } from '@hms/domain';
 import { canSellCategoryNight } from '@hms/domain';
 import type { DocumentReference } from 'firebase-admin/firestore';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { requireStaff } from '../auth/rbac';
-import { FieldValue, Timestamp, db } from '../firebase';
-import { enqueueNotificationOutbox } from '../notifications/outbox';
-import { computeBookingPaymentSummary, writeTransactionEntry } from '../payments/ledger';
+import { FieldValue, db } from '../firebase';
 import {
-  assertBusinessDayNotLocked,
-  auditDayRef,
-  checkIdempotencySnap,
   computeNightsOrThrow,
-  computeRequestHash,
   generateStayToken,
   hashStayToken,
   loadCategoryRateRules,
@@ -43,7 +34,6 @@ import {
   quoteStayNightsCentavos,
   txGetAllSorted,
   writeAuditLog,
-  writeIdempotencyCompleted,
 } from '../transactions/slotLock';
 
 function extractSurnameLower(fullName: string): string {
@@ -68,35 +58,10 @@ export const createBooking = onCall(async (request): Promise<CreateBookingRespon
   const catRef = propRef.collection('roomCategories').doc(input.categoryId);
   const roomRef = input.roomId ? propRef.collection('rooms').doc(input.roomId) : null;
   const idemRef = propRef.collection('idempotency').doc(input.idempotencyKey);
-  const requestHash = computeRequestHash({
-    operation: 'createBooking',
-    propertyId: input.propertyId,
-    categoryId: input.categoryId,
-    roomId: input.roomId,
-    checkIn: input.checkIn,
-    checkOut: input.checkOut,
-    adults: input.adults,
-    children: input.children,
-    guestEmail: input.guest.email,
-    source: input.source,
-    pendingPayment: input.pendingPayment ?? false,
-    paidCentavos: input.paidCentavos ?? 0,
-  });
   const bookingRef = propRef.collection('bookings').doc();
-  const prePropSnap = await propRef.get();
-  if (!prePropSnap.exists) {
-    throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-  }
-  const preBusinessDate = (prePropSnap.data() as PropertyDoc).businessDate;
 
   return db.runTransaction(async (tx) => {
-    const refsToRead: DocumentReference[] = [
-      idemRef,
-      propRef,
-      catRef,
-      auditDayRef(propRef, preBusinessDate),
-      auditDayRef(propRef, input.checkIn),
-    ];
+    const refsToRead: DocumentReference[] = [idemRef, propRef, catRef];
     if (roomRef) {
       refsToRead.push(roomRef);
     }
@@ -108,12 +73,9 @@ export const createBooking = onCall(async (request): Promise<CreateBookingRespon
     }
 
     const snaps = await txGetAllSorted(tx, refsToRead);
-    const cached = checkIdempotencySnap<CreateBookingResponse>(
-      snaps.get(idemRef.path)!,
-      requestHash,
-    );
-    if (cached) {
-      return cached;
+    const idemSnap = snaps.get(idemRef.path)!;
+    if (idemSnap.exists) {
+      return idemSnap.data()!.result as CreateBookingResponse;
     }
 
     const propSnap = snaps.get(propRef.path)!;
@@ -121,14 +83,6 @@ export const createBooking = onCall(async (request): Promise<CreateBookingRespon
       throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
     }
     const property = propSnap.data() as PropertyDoc;
-    if (property.businessDate !== preBusinessDate) {
-      throw new HttpsError(
-        'aborted',
-        'Property business date changed concurrently; please retry createBooking',
-      );
-    }
-    await assertBusinessDayNotLocked(tx, propRef, preBusinessDate, snaps);
-    await assertBusinessDayNotLocked(tx, propRef, input.checkIn, snaps);
 
     const catSnap = snaps.get(catRef.path)!;
     if (!catSnap.exists) {
@@ -263,39 +217,12 @@ export const createBooking = onCall(async (request): Promise<CreateBookingRespon
       currency: CURRENCY,
       source: input.source,
       stayTokenHash,
-      paymentExpiresAt: input.pendingPayment
-        ? Timestamp.fromMillis(Date.now() + 20 * 60_000)
-        : null,
       ...(input.placementPreference ? { placementPreference: input.placementPreference } : {}),
       createdByUid: staff.uid,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
     tx.set(bookingRef, bookingDoc);
-
-    writeTransactionEntry(tx, input.propertyId, {
-      bookingId: bookingRef.id,
-      paymentSessionId: null,
-      type: 'stay_charge',
-      direction: 'debit',
-      amountCentavos: totalCentavos,
-      providerRef: null,
-      reason: `Room stay charge (${input.checkIn} to ${input.checkOut})`,
-      actorUid: staff.uid,
-      businessDate: property.businessDate,
-    });
-
-    if (!input.pendingPayment) {
-      enqueueNotificationOutbox(tx, input.propertyId, {
-        eventType: 'booking_confirmed',
-        recipientType: 'guest',
-        bookingId: bookingRef.id,
-        confirmationCode,
-        deliveryPayload: {
-          stayPortalPath: `/stay/${stayToken}?propertyId=${encodeURIComponent(input.propertyId)}`,
-        },
-      });
-    }
 
     const response: CreateBookingResponse = {
       bookingId: bookingRef.id,
@@ -308,12 +235,12 @@ export const createBooking = onCall(async (request): Promise<CreateBookingRespon
       stayToken,
     };
 
-    writeIdempotencyCompleted(tx, idemRef, {
+    tx.set(idemRef, {
       key: input.idempotencyKey,
       uid: staff.uid,
       operation: 'createBooking',
-      requestHash,
       result: response,
+      createdAt: FieldValue.serverTimestamp(),
     });
 
     writeAuditLog(tx, input.propertyId, {
@@ -340,58 +267,24 @@ export const checkInBooking = onCall(async (request): Promise<BookingActionRespo
 
   const propRef = db.collection('properties').doc(input.propertyId);
   const bookingRef = propRef.collection('bookings').doc(input.bookingId);
-  const [prePropSnap, preBookingSnap] = await Promise.all([propRef.get(), bookingRef.get()]);
-  if (!prePropSnap.exists) {
-    throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-  }
+  const preBookingSnap = await bookingRef.get();
   if (!preBookingSnap.exists) {
     throw new HttpsError('not-found', `Booking '${input.bookingId}' not found`);
   }
-  const preBusinessDate = (prePropSnap.data() as PropertyDoc).businessDate;
   const preBooking = preBookingSnap.data() as BookingDoc;
   if (!preBooking.roomId) {
     throw new HttpsError('failed-precondition', 'Assign a physical room before check-in');
   }
   const nights = computeNightsOrThrow(preBooking.checkIn, preBooking.checkOut);
   const roomRef = propRef.collection('rooms').doc(preBooking.roomId);
-  const idemKey = input.idempotencyKey ? `checkin_${input.idempotencyKey}` : null;
-  const idemRef = idemKey ? propRef.collection('idempotency').doc(idemKey) : null;
-  const requestHash = computeRequestHash({
-    operation: 'checkInBooking',
-    propertyId: input.propertyId,
-    bookingId: input.bookingId,
-  });
 
   return db.runTransaction(async (tx) => {
     const refsToRead: DocumentReference[] = [
-      ...(idemRef ? [idemRef] : []),
-      propRef,
-      auditDayRef(propRef, preBusinessDate),
       bookingRef,
       roomRef,
       ...nights.map((d) => propRef.collection('roomSchedules').doc(`${preBooking.roomId}_${d}`)),
     ];
     const snaps = await txGetAllSorted(tx, refsToRead);
-    if (idemRef) {
-      const cached = checkIdempotencySnap<BookingActionResponse>(
-        snaps.get(idemRef.path)!,
-        requestHash,
-      );
-      if (cached) return cached;
-    }
-    const propSnap = snaps.get(propRef.path)!;
-    if (!propSnap.exists) {
-      throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-    }
-    const property = propSnap.data() as PropertyDoc;
-    if (property.businessDate !== preBusinessDate) {
-      throw new HttpsError(
-        'aborted',
-        'Property business date changed concurrently; please retry checkInBooking',
-      );
-    }
-    await assertBusinessDayNotLocked(tx, propRef, preBusinessDate, snaps);
-
     const bookingSnap = snaps.get(bookingRef.path)!;
     const roomSnap = snaps.get(roomRef.path)!;
 
@@ -400,15 +293,10 @@ export const checkInBooking = onCall(async (request): Promise<BookingActionRespo
     }
     const booking = bookingSnap.data() as BookingDoc;
 
-    if (
-      booking.checkIn !== preBooking.checkIn ||
-      booking.checkOut !== preBooking.checkOut ||
-      booking.roomId !== preBooking.roomId ||
-      booking.categoryId !== preBooking.categoryId
-    ) {
+    if (booking.checkIn !== preBooking.checkIn || booking.checkOut !== preBooking.checkOut) {
       throw new HttpsError(
         'aborted',
-        'Booking dates or room changed concurrently; please retry checkInBooking',
+        'Booking dates changed concurrently; please retry extendStay',
       );
     }
     if (!booking.roomId) {
@@ -456,22 +344,10 @@ export const checkInBooking = onCall(async (request): Promise<BookingActionRespo
       },
     });
 
-    const response: BookingActionResponse = {
+    return {
       bookingId: booking.id,
       status: nextStatus,
     };
-
-    if (idemRef && idemKey) {
-      writeIdempotencyCompleted(tx, idemRef, {
-        key: idemKey,
-        uid: staff.uid,
-        operation: 'checkInBooking',
-        requestHash,
-        result: response,
-      });
-    }
-
-    return response;
   });
 });
 
@@ -481,32 +357,16 @@ export const checkOutBooking = onCall(async (request): Promise<BookingActionResp
 
   const propRef = db.collection('properties').doc(input.propertyId);
   const bookingRef = propRef.collection('bookings').doc(input.bookingId);
-  const [prePropSnap, preBookingSnap] = await Promise.all([propRef.get(), bookingRef.get()]);
-  if (!prePropSnap.exists) {
-    throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-  }
+  const preBookingSnap = await bookingRef.get();
   if (!preBookingSnap.exists) {
     throw new HttpsError('not-found', `Booking '${input.bookingId}' not found`);
   }
-  const preBusinessDate = (prePropSnap.data() as PropertyDoc).businessDate;
   const preBooking = preBookingSnap.data() as BookingDoc;
   const nights = computeNightsOrThrow(preBooking.checkIn, preBooking.checkOut);
   const roomRef = preBooking.roomId ? propRef.collection('rooms').doc(preBooking.roomId) : null;
-  const idemKey = input.idempotencyKey ? `checkout_${input.idempotencyKey}` : null;
-  const idemRef = idemKey ? propRef.collection('idempotency').doc(idemKey) : null;
-  const requestHash = computeRequestHash({
-    operation: 'checkOutBooking',
-    propertyId: input.propertyId,
-    bookingId: input.bookingId,
-  });
 
   return db.runTransaction(async (tx) => {
-    const refsToRead: DocumentReference[] = [
-      ...(idemRef ? [idemRef] : []),
-      propRef,
-      auditDayRef(propRef, preBusinessDate),
-      bookingRef,
-    ];
+    const refsToRead: DocumentReference[] = [propRef, bookingRef];
     if (roomRef) refsToRead.push(roomRef);
     for (const dateKey of nights) {
       refsToRead.push(
@@ -520,13 +380,6 @@ export const checkOutBooking = onCall(async (request): Promise<BookingActionResp
     }
 
     const snaps = await txGetAllSorted(tx, refsToRead);
-    if (idemRef) {
-      const cached = checkIdempotencySnap<BookingActionResponse>(
-        snaps.get(idemRef.path)!,
-        requestHash,
-      );
-      if (cached) return cached;
-    }
     const propSnap = snaps.get(propRef.path)!;
     const bookingSnap = snaps.get(bookingRef.path)!;
     if (!propSnap.exists) {
@@ -537,25 +390,12 @@ export const checkOutBooking = onCall(async (request): Promise<BookingActionResp
     }
 
     const property = propSnap.data() as PropertyDoc;
-    if (property.businessDate !== preBusinessDate) {
-      throw new HttpsError(
-        'aborted',
-        'Property business date changed concurrently; please retry checkOutBooking',
-      );
-    }
-    await assertBusinessDayNotLocked(tx, propRef, preBusinessDate, snaps);
-
     const booking = bookingSnap.data() as BookingDoc;
 
-    if (
-      booking.checkIn !== preBooking.checkIn ||
-      booking.checkOut !== preBooking.checkOut ||
-      booking.roomId !== preBooking.roomId ||
-      booking.categoryId !== preBooking.categoryId
-    ) {
+    if (booking.checkIn !== preBooking.checkIn || booking.checkOut !== preBooking.checkOut) {
       throw new HttpsError(
         'aborted',
-        'Booking dates or room changed concurrently; please retry checkOutBooking',
+        'Booking dates changed concurrently; please retry extendStay',
       );
     }
 
@@ -618,23 +458,11 @@ export const checkOutBooking = onCall(async (request): Promise<BookingActionResp
       },
     });
 
-    const response: BookingActionResponse = {
+    return {
       bookingId: booking.id,
       status: nextStatus,
       releasedNights,
     };
-
-    if (idemRef && idemKey) {
-      writeIdempotencyCompleted(tx, idemRef, {
-        key: idemKey,
-        uid: staff.uid,
-        operation: 'checkOutBooking',
-        requestHash,
-        result: response,
-      });
-    }
-
-    return response;
   });
 });
 
@@ -643,36 +471,19 @@ async function releaseBookingWithEvent(
   propertyId: string,
   bookingId: string,
   actorUid: string,
-  actorRole: StaffRole,
-  idempotencyKey?: string,
+  actorRole: 'front_desk' | 'admin' | 'owner' | 'housekeeping',
 ): Promise<BookingActionResponse> {
   const propRef = db.collection('properties').doc(propertyId);
   const bookingRef = propRef.collection('bookings').doc(bookingId);
-  const [prePropSnap, preBookingSnap] = await Promise.all([propRef.get(), bookingRef.get()]);
-  if (!prePropSnap.exists) {
-    throw new HttpsError('not-found', `Property '${propertyId}' not found`);
-  }
+  const preBookingSnap = await bookingRef.get();
   if (!preBookingSnap.exists) {
     throw new HttpsError('not-found', `Booking '${bookingId}' not found`);
   }
-  const preBusinessDate = (prePropSnap.data() as PropertyDoc).businessDate;
   const preBooking = preBookingSnap.data() as BookingDoc;
   const nights = computeNightsOrThrow(preBooking.checkIn, preBooking.checkOut);
-  const idemKey = idempotencyKey ? `${event}_${idempotencyKey}` : null;
-  const idemRef = idemKey ? propRef.collection('idempotency').doc(idemKey) : null;
-  const requestHash = computeRequestHash({
-    operation: event,
-    propertyId,
-    bookingId,
-  });
 
   return db.runTransaction(async (tx) => {
-    const refsToRead: DocumentReference[] = [
-      ...(idemRef ? [idemRef] : []),
-      propRef,
-      auditDayRef(propRef, preBusinessDate),
-      bookingRef,
-    ];
+    const refsToRead: DocumentReference[] = [bookingRef];
     for (const dateKey of nights) {
       refsToRead.push(
         propRef.collection('availability').doc(`${preBooking.categoryId}_${dateKey}`),
@@ -685,41 +496,16 @@ async function releaseBookingWithEvent(
     }
 
     const snaps = await txGetAllSorted(tx, refsToRead);
-    if (idemRef) {
-      const cached = checkIdempotencySnap<BookingActionResponse>(
-        snaps.get(idemRef.path)!,
-        requestHash,
-      );
-      if (cached) return cached;
-    }
-    const propSnap = snaps.get(propRef.path)!;
-    if (!propSnap.exists) {
-      throw new HttpsError('not-found', `Property '${propertyId}' not found`);
-    }
-    const property = propSnap.data() as PropertyDoc;
-    if (property.businessDate !== preBusinessDate) {
-      throw new HttpsError(
-        'aborted',
-        `Property business date changed concurrently; please retry ${event}`,
-      );
-    }
-    await assertBusinessDayNotLocked(tx, propRef, preBusinessDate, snaps);
-
     const bookingSnap = snaps.get(bookingRef.path)!;
     if (!bookingSnap.exists) {
       throw new HttpsError('not-found', `Booking '${bookingId}' not found`);
     }
     const booking = bookingSnap.data() as BookingDoc;
 
-    if (
-      booking.checkIn !== preBooking.checkIn ||
-      booking.checkOut !== preBooking.checkOut ||
-      booking.roomId !== preBooking.roomId ||
-      booking.categoryId !== preBooking.categoryId
-    ) {
+    if (booking.checkIn !== preBooking.checkIn || booking.checkOut !== preBooking.checkOut) {
       throw new HttpsError(
         'aborted',
-        `Booking dates or room changed concurrently; please retry ${event}`,
+        'Booking dates changed concurrently; please retry extendStay',
       );
     }
 
@@ -755,15 +541,6 @@ async function releaseBookingWithEvent(
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    if (event === 'cancel') {
-      enqueueNotificationOutbox(tx, propertyId, {
-        eventType: 'booking_cancelled',
-        recipientType: 'guest',
-        bookingId: booking.id,
-        confirmationCode: booking.confirmationCode,
-      });
-    }
-
     writeAuditLog(tx, propertyId, {
       actorUid,
       actorRole,
@@ -775,37 +552,18 @@ async function releaseBookingWithEvent(
       },
     });
 
-    const response: BookingActionResponse = {
+    return {
       bookingId: booking.id,
       status: nextStatus,
       releasedNights: nights.length,
     };
-
-    if (idemRef && idemKey) {
-      writeIdempotencyCompleted(tx, idemRef, {
-        key: idemKey,
-        uid: actorUid,
-        operation: event,
-        requestHash,
-        result: response,
-      });
-    }
-
-    return response;
   });
 }
 
 export const cancelBooking = onCall(async (request): Promise<BookingActionResponse> => {
   const input = parseSchema(BookingActionSchema, request.data);
   const staff = requireStaff(request, ['front_desk', 'admin', 'owner'], input.propertyId);
-  return releaseBookingWithEvent(
-    'cancel',
-    input.propertyId,
-    input.bookingId,
-    staff.uid,
-    staff.role,
-    input.idempotencyKey,
-  );
+  return releaseBookingWithEvent('cancel', input.propertyId, input.bookingId, staff.uid, staff.role);
 });
 
 export const markNoShowBooking = onCall(async (request): Promise<BookingActionResponse> => {
@@ -817,7 +575,6 @@ export const markNoShowBooking = onCall(async (request): Promise<BookingActionRe
     input.bookingId,
     staff.uid,
     staff.role,
-    input.idempotencyKey,
   );
 });
 
@@ -829,62 +586,24 @@ export const moveRoom = onCall(async (request): Promise<MoveRoomResponse> => {
   const bookingRef = propRef.collection('bookings').doc(input.bookingId);
   const targetRoomRef = propRef.collection('rooms').doc(input.targetRoomId);
 
-  const [prePropSnap, preBookingSnap, preTargetRoomSnap] = await Promise.all([
-    propRef.get(),
+  const [preBookingSnap, preTargetRoomSnap] = await Promise.all([
     bookingRef.get(),
     targetRoomRef.get(),
   ]);
-  if (!prePropSnap.exists) {
-    throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-  }
   if (!preBookingSnap.exists) {
     throw new HttpsError('not-found', `Booking '${input.bookingId}' not found`);
   }
   if (!preTargetRoomSnap.exists) {
     throw new HttpsError('not-found', `Target room '${input.targetRoomId}' not found`);
   }
-  const preMoveBusinessDate = (prePropSnap.data() as PropertyDoc).businessDate;
   const preBooking = preBookingSnap.data() as BookingDoc;
   const preTargetRoom = preTargetRoomSnap.data() as RoomDoc;
   const allNights = computeNightsOrThrow(preBooking.checkIn, preBooking.checkOut);
   const oldRoomRef = preBooking.roomId ? propRef.collection('rooms').doc(preBooking.roomId) : null;
-  const oldCatRef = propRef.collection('roomCategories').doc(preBooking.categoryId);
   const targetCatRef = propRef.collection('roomCategories').doc(preTargetRoom.categoryId);
-  const pricingMode = input.pricingMode ?? 'complimentary_upgrade';
-  const idemKey = input.idempotencyKey ? `move_${input.idempotencyKey}` : null;
-  const idemRef = idemKey ? propRef.collection('idempotency').doc(idemKey) : null;
-  const requestHash = computeRequestHash({
-    operation: 'moveRoom',
-    propertyId: input.propertyId,
-    bookingId: input.bookingId,
-    targetRoomId: input.targetRoomId,
-    pricingMode,
-  });
-
-  if (idemRef) {
-    const preIdemSnap = await idemRef.get();
-    const cached = checkIdempotencySnap<MoveRoomResponse>(preIdemSnap, requestHash);
-    if (cached) return cached;
-  }
-
-  const [oldCatRules, targetCatRules] =
-    preTargetRoom.categoryId !== preBooking.categoryId && pricingMode === 'reprice'
-      ? await Promise.all([
-          loadCategoryRateRules(input.propertyId, preBooking.categoryId),
-          loadCategoryRateRules(input.propertyId, preTargetRoom.categoryId),
-        ])
-      : [[], []];
 
   return db.runTransaction(async (tx) => {
-    const refsToRead: DocumentReference[] = [
-      ...(idemRef ? [idemRef] : []),
-      propRef,
-      auditDayRef(propRef, preMoveBusinessDate),
-      bookingRef,
-      oldCatRef,
-      targetRoomRef,
-      targetCatRef,
-    ];
+    const refsToRead: DocumentReference[] = [propRef, bookingRef, targetRoomRef, targetCatRef];
     if (oldRoomRef) refsToRead.push(oldRoomRef);
     for (const dateKey of allNights) {
       refsToRead.push(
@@ -906,16 +625,8 @@ export const moveRoom = onCall(async (request): Promise<MoveRoomResponse> => {
     }
 
     const snaps = await txGetAllSorted(tx, refsToRead);
-    if (idemRef) {
-      const cached = checkIdempotencySnap<MoveRoomResponse>(
-        snaps.get(idemRef.path)!,
-        requestHash,
-      );
-      if (cached) return cached;
-    }
     const propSnap = snaps.get(propRef.path)!;
     const bookingSnap = snaps.get(bookingRef.path)!;
-    const oldCatSnap = snaps.get(oldCatRef.path)!;
     const targetRoomSnap = snaps.get(targetRoomRef.path)!;
     const targetCatSnap = snaps.get(targetCatRef.path)!;
 
@@ -924,24 +635,12 @@ export const moveRoom = onCall(async (request): Promise<MoveRoomResponse> => {
     }
 
     const property = propSnap.data() as PropertyDoc;
-    if (property.businessDate !== preMoveBusinessDate) {
-      throw new HttpsError(
-        'aborted',
-        'Property business date changed concurrently; please retry moveRoom',
-      );
-    }
-    await assertBusinessDayNotLocked(tx, propRef, preMoveBusinessDate, snaps);
     const booking = bookingSnap.data() as BookingDoc;
 
-    if (
-      booking.checkIn !== preBooking.checkIn ||
-      booking.checkOut !== preBooking.checkOut ||
-      booking.roomId !== preBooking.roomId ||
-      booking.categoryId !== preBooking.categoryId
-    ) {
+    if (booking.checkIn !== preBooking.checkIn || booking.checkOut !== preBooking.checkOut) {
       throw new HttpsError(
         'aborted',
-        'Booking dates or room changed concurrently; please retry moveRoom',
+        'Booking dates changed concurrently; please retry extendStay',
       );
     }
     const targetRoom = targetRoomSnap.data() as RoomDoc;
@@ -1071,66 +770,9 @@ export const moveRoom = onCall(async (request): Promise<MoveRoomResponse> => {
       });
     }
 
-    let nextTotalCentavos = booking.totalCentavos;
-    let nextBalanceCentavos = booking.balanceCentavos;
-    let nextPaymentStatus = booking.paymentStatus;
-    let nextOverpaidCentavos = booking.overpaidCentavos ?? 0;
-
-    if (categoryChanged) {
-      if (pricingMode === 'reprice' && oldCatSnap.exists) {
-        const oldCat = oldCatSnap.data() as RoomCategoryDoc;
-        const oldSlice = quoteStayNightsCentavos(oldCat.baseRateCentavos, nightsToMove, oldCatRules);
-        const newSlice = quoteStayNightsCentavos(
-          targetCat.baseRateCentavos,
-          nightsToMove,
-          targetCatRules,
-        );
-        const delta = newSlice.totalCentavos - oldSlice.totalCentavos;
-        nextTotalCentavos = assertCentavos(Math.max(0, booking.totalCentavos + delta));
-        const moveSummary = computeBookingPaymentSummary({
-          totalCentavos: nextTotalCentavos,
-          paidCentavos: booking.paidCentavos,
-          refundedCentavos: booking.refundedCentavos ?? 0,
-        });
-        nextBalanceCentavos = moveSummary.balanceCentavos;
-        nextOverpaidCentavos = moveSummary.overpaidCentavos;
-        nextPaymentStatus = moveSummary.paymentStatus;
-
-        if (delta !== 0) {
-          writeTransactionEntry(tx, input.propertyId, {
-            bookingId: booking.id,
-            paymentSessionId: null,
-            type: 'upgrade_delta',
-            direction: delta > 0 ? 'debit' : 'credit',
-            amountCentavos: Math.abs(delta),
-            providerRef: null,
-            reason: `Room category move repriced (${booking.categoryId} -> ${targetRoom.categoryId})`,
-            actorUid: staff.uid,
-            businessDate: property.businessDate,
-          });
-        }
-      } else {
-        writeTransactionEntry(tx, input.propertyId, {
-          bookingId: booking.id,
-          paymentSessionId: null,
-          type: 'complimentary_upgrade',
-          direction: 'debit',
-          amountCentavos: 0,
-          providerRef: null,
-          reason: `Complimentary move (${booking.categoryId} -> ${targetRoom.categoryId})`,
-          actorUid: staff.uid,
-          businessDate: property.businessDate,
-        });
-      }
-    }
-
     tx.update(bookingRef, {
       roomId: input.targetRoomId,
       categoryId: targetRoom.categoryId,
-      totalCentavos: nextTotalCentavos,
-      balanceCentavos: nextBalanceCentavos,
-      paymentStatus: nextPaymentStatus,
-      overpaidCentavos: nextOverpaidCentavos,
       updatedAt: FieldValue.serverTimestamp(),
     });
 
@@ -1145,29 +787,14 @@ export const moveRoom = onCall(async (request): Promise<MoveRoomResponse> => {
         toRoomId: input.targetRoomId,
         fromCategoryId: booking.categoryId,
         toCategoryId: targetRoom.categoryId,
-        pricingMode,
       },
     });
 
-    const response: MoveRoomResponse = {
+    return {
       bookingId: booking.id,
       roomId: input.targetRoomId,
       categoryId: targetRoom.categoryId,
-      totalCentavos: nextTotalCentavos,
-      balanceCentavos: nextBalanceCentavos,
     };
-
-    if (idemRef && idemKey) {
-      writeIdempotencyCompleted(tx, idemRef, {
-        key: idemKey,
-        uid: staff.uid,
-        operation: 'moveRoom',
-        requestHash,
-        result: response,
-      });
-    }
-
-    return response;
   });
 });
 
@@ -1177,29 +804,10 @@ export const extendStay = onCall(async (request): Promise<ExtendStayResponse> =>
 
   const propRef = db.collection('properties').doc(input.propertyId);
   const bookingRef = propRef.collection('bookings').doc(input.bookingId);
-  const idemKey = input.idempotencyKey ? `extend_${input.idempotencyKey}` : null;
-  const idemRef = idemKey ? propRef.collection('idempotency').doc(idemKey) : null;
-  const requestHash = computeRequestHash({
-    operation: 'extendStay',
-    propertyId: input.propertyId,
-    bookingId: input.bookingId,
-    newCheckOut: input.newCheckOut,
-  });
-
-  if (idemRef) {
-    const preIdemSnap = await idemRef.get();
-    const cached = checkIdempotencySnap<ExtendStayResponse>(preIdemSnap, requestHash);
-    if (cached) return cached;
-  }
-
-  const [preExtendPropSnap, preBookingSnap] = await Promise.all([propRef.get(), bookingRef.get()]);
-  if (!preExtendPropSnap.exists) {
-    throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-  }
+  const preBookingSnap = await bookingRef.get();
   if (!preBookingSnap.exists) {
     throw new HttpsError('not-found', `Booking '${input.bookingId}' not found`);
   }
-  const preExtendBusinessDate = (preExtendPropSnap.data() as PropertyDoc).businessDate;
   const preBooking = preBookingSnap.data() as BookingDoc;
 
   if (input.newCheckOut <= preBooking.checkOut) {
@@ -1215,13 +823,7 @@ export const extendStay = onCall(async (request): Promise<ExtendStayResponse> =>
   const catRef = propRef.collection('roomCategories').doc(preBooking.categoryId);
 
   return db.runTransaction(async (tx) => {
-    const refsToRead: DocumentReference[] = [
-      ...(idemRef ? [idemRef] : []),
-      propRef,
-      auditDayRef(propRef, preExtendBusinessDate),
-      catRef,
-      bookingRef,
-    ];
+    const refsToRead: DocumentReference[] = [propRef, catRef, bookingRef];
     for (const dateKey of addedNights) {
       refsToRead.push(
         propRef.collection('availability').doc(`${preBooking.categoryId}_${dateKey}`),
@@ -1234,13 +836,6 @@ export const extendStay = onCall(async (request): Promise<ExtendStayResponse> =>
     }
 
     const snaps = await txGetAllSorted(tx, refsToRead);
-    if (idemRef) {
-      const cached = checkIdempotencySnap<ExtendStayResponse>(
-        snaps.get(idemRef.path)!,
-        requestHash,
-      );
-      if (cached) return cached;
-    }
     const propSnap = snaps.get(propRef.path)!;
     const catSnap = snaps.get(catRef.path)!;
     const bookingSnap = snaps.get(bookingRef.path)!;
@@ -1250,25 +845,13 @@ export const extendStay = onCall(async (request): Promise<ExtendStayResponse> =>
     }
 
     const property = propSnap.data() as PropertyDoc;
-    if (property.businessDate !== preExtendBusinessDate) {
-      throw new HttpsError(
-        'aborted',
-        'Property business date changed concurrently; please retry extendStay',
-      );
-    }
-    await assertBusinessDayNotLocked(tx, propRef, preExtendBusinessDate, snaps);
     const category = catSnap.data() as RoomCategoryDoc;
     const booking = bookingSnap.data() as BookingDoc;
 
-    if (
-      booking.checkIn !== preBooking.checkIn ||
-      booking.checkOut !== preBooking.checkOut ||
-      booking.roomId !== preBooking.roomId ||
-      booking.categoryId !== preBooking.categoryId
-    ) {
+    if (booking.checkIn !== preBooking.checkIn || booking.checkOut !== preBooking.checkOut) {
       throw new HttpsError(
         'aborted',
-        'Booking dates or room changed concurrently; please retry extendStay',
+        'Booking dates changed concurrently; please retry extendStay',
       );
     }
 
@@ -1348,34 +931,21 @@ export const extendStay = onCall(async (request): Promise<ExtendStayResponse> =>
     }
 
     const totalCentavos = assertCentavos(booking.totalCentavos + addedQuote.totalCentavos);
-    const extendSummary = computeBookingPaymentSummary({
-      totalCentavos,
-      paidCentavos: booking.paidCentavos,
-      refundedCentavos: booking.refundedCentavos ?? 0,
-    });
-    const balanceCentavos = extendSummary.balanceCentavos;
-    const paymentStatus: PaymentStatus = extendSummary.paymentStatus;
+    const balanceCentavos = Math.max(0, totalCentavos - booking.paidCentavos);
+    const paymentStatus: PaymentStatus =
+      booking.paidCentavos >= totalCentavos
+        ? 'paid'
+        : booking.paidCentavos > 0
+          ? 'partially_paid'
+          : 'unpaid';
 
     tx.update(bookingRef, {
       checkOut: input.newCheckOut,
       nights: allNights.length,
       totalCentavos,
       balanceCentavos,
-      overpaidCentavos: extendSummary.overpaidCentavos,
       paymentStatus,
       updatedAt: FieldValue.serverTimestamp(),
-    });
-
-    writeTransactionEntry(tx, input.propertyId, {
-      bookingId: booking.id,
-      paymentSessionId: null,
-      type: 'stay_modification_delta',
-      direction: 'debit',
-      amountCentavos: addedQuote.totalCentavos,
-      providerRef: null,
-      reason: `Stay extended to ${input.newCheckOut}`,
-      actorUid: staff.uid,
-      businessDate: property.businessDate,
     });
 
     writeAuditLog(tx, input.propertyId, {
@@ -1390,7 +960,7 @@ export const extendStay = onCall(async (request): Promise<ExtendStayResponse> =>
       },
     });
 
-    const response: ExtendStayResponse = {
+    return {
       bookingId: booking.id,
       checkOut: input.newCheckOut,
       nights: allNights.length,
@@ -1398,316 +968,5 @@ export const extendStay = onCall(async (request): Promise<ExtendStayResponse> =>
       balanceCentavos,
       paymentStatus,
     };
-
-    if (idemRef && idemKey) {
-      writeIdempotencyCompleted(tx, idemRef, {
-        key: idemKey,
-        uid: staff.uid,
-        operation: 'extendStay',
-        requestHash,
-        result: response,
-      });
-    }
-
-    return response;
   });
 });
-
-export const modifyBookingDates = onCall(
-  async (request): Promise<ModifyBookingDatesResponse> => {
-    const input = parseSchema(ModifyBookingDatesSchema, request.data);
-    const staff = requireStaff(request, ['front_desk', 'admin', 'owner'], input.propertyId);
-
-    const propRef = db.collection('properties').doc(input.propertyId);
-    const bookingRef = propRef.collection('bookings').doc(input.bookingId);
-    const idemKey = input.idempotencyKey ? `modify_${input.idempotencyKey}` : null;
-    const idemRef = idemKey ? propRef.collection('idempotency').doc(idemKey) : null;
-    const requestHash = computeRequestHash({
-      operation: 'modifyBookingDates',
-      propertyId: input.propertyId,
-      bookingId: input.bookingId,
-      newCheckIn: input.newCheckIn,
-      newCheckOut: input.newCheckOut,
-    });
-
-    if (idemRef) {
-      const preIdemSnap = await idemRef.get();
-      const cached = checkIdempotencySnap<ModifyBookingDatesResponse>(preIdemSnap, requestHash);
-      if (cached) return cached;
-    }
-
-    const [preModifyPropSnap, preBookingSnap] = await Promise.all([
-      propRef.get(),
-      bookingRef.get(),
-    ]);
-    if (!preModifyPropSnap.exists) {
-      throw new HttpsError('not-found', `Property '${input.propertyId}' not found`);
-    }
-    if (!preBookingSnap.exists) {
-      throw new HttpsError('not-found', `Booking '${input.bookingId}' not found`);
-    }
-    const preModifyBusinessDate = (preModifyPropSnap.data() as PropertyDoc).businessDate;
-    const preBooking = preBookingSnap.data() as BookingDoc;
-    const oldNights = computeNightsOrThrow(preBooking.checkIn, preBooking.checkOut);
-    const newNights = computeNightsOrThrow(input.newCheckIn, input.newCheckOut);
-    const oldSet = new Set(oldNights);
-    const newSet = new Set(newNights);
-    const droppedNights = oldNights.filter((d) => !newSet.has(d));
-    const addedNights = newNights.filter((d) => !oldSet.has(d));
-
-    const rules = await loadCategoryRateRules(input.propertyId, preBooking.categoryId);
-    const catRef = propRef.collection('roomCategories').doc(preBooking.categoryId);
-
-    return db.runTransaction(async (tx) => {
-      const refsToRead: DocumentReference[] = [
-        ...(idemRef ? [idemRef] : []),
-        propRef,
-        auditDayRef(propRef, preModifyBusinessDate),
-        ...(input.newCheckIn !== preBooking.checkIn
-          ? [
-              auditDayRef(propRef, preBooking.checkIn),
-              auditDayRef(propRef, input.newCheckIn),
-            ]
-          : []),
-        catRef,
-        bookingRef,
-      ];
-      const touchedNights = [...new Set([...droppedNights, ...addedNights])];
-      for (const dateKey of touchedNights) {
-        refsToRead.push(
-          propRef.collection('availability').doc(`${preBooking.categoryId}_${dateKey}`),
-        );
-        if (preBooking.roomId) {
-          refsToRead.push(
-            propRef.collection('roomSchedules').doc(`${preBooking.roomId}_${dateKey}`),
-          );
-        }
-      }
-
-      const snaps = await txGetAllSorted(tx, refsToRead);
-      if (idemRef) {
-        const cached = checkIdempotencySnap<ModifyBookingDatesResponse>(
-          snaps.get(idemRef.path)!,
-          requestHash,
-        );
-        if (cached) return cached;
-      }
-
-      const propSnap = snaps.get(propRef.path)!;
-      const catSnap = snaps.get(catRef.path)!;
-      const bookingSnap = snaps.get(bookingRef.path)!;
-      if (!propSnap.exists || !catSnap.exists || !bookingSnap.exists) {
-        throw new HttpsError('not-found', 'Property, category, or booking not found');
-      }
-
-      const property = propSnap.data() as PropertyDoc;
-      if (property.businessDate !== preModifyBusinessDate) {
-        throw new HttpsError(
-          'aborted',
-          'Property business date changed concurrently; please retry modifyBookingDates',
-        );
-      }
-      const category = catSnap.data() as RoomCategoryDoc;
-      const booking = bookingSnap.data() as BookingDoc;
-
-      if (
-        booking.checkIn !== preBooking.checkIn ||
-        booking.checkOut !== preBooking.checkOut ||
-        booking.roomId !== preBooking.roomId ||
-        booking.categoryId !== preBooking.categoryId
-      ) {
-        throw new HttpsError(
-          'aborted',
-          'Booking dates or room changed concurrently; please retry modifyBookingDates',
-        );
-      }
-
-      await assertBusinessDayNotLocked(tx, propRef, preModifyBusinessDate, snaps);
-      if (input.newCheckIn !== booking.checkIn) {
-        await assertBusinessDayNotLocked(tx, propRef, booking.checkIn, snaps);
-        await assertBusinessDayNotLocked(tx, propRef, input.newCheckIn, snaps);
-      }
-
-      if (
-        booking.status !== 'pending_payment' &&
-        booking.status !== 'confirmed' &&
-        booking.status !== 'checked_in'
-      ) {
-        throw new HttpsError(
-          'failed-precondition',
-          `Cannot modify dates with status '${booking.status}'`,
-        );
-      }
-
-      if (booking.status === 'checked_in' && input.newCheckIn !== booking.checkIn) {
-        throw new HttpsError(
-          'failed-precondition',
-          'Cannot change check-in date after check-in',
-        );
-      }
-
-      if (booking.status === 'checked_in' && input.newCheckOut <= property.businessDate) {
-        throw new HttpsError(
-          'failed-precondition',
-          `Checked-in check-out (${input.newCheckOut}) must be after business date (${property.businessDate})`,
-        );
-      }
-
-      // Release dropped nights
-      for (const dateKey of droppedNights) {
-        if (booking.roomId) {
-          const schedRef = propRef
-            .collection('roomSchedules')
-            .doc(`${booking.roomId}_${dateKey}`);
-          if (snaps.get(schedRef.path)?.exists) {
-            tx.delete(schedRef);
-          }
-        }
-        const availRef = propRef
-          .collection('availability')
-          .doc(`${booking.categoryId}_${dateKey}`);
-        const availSnap = snaps.get(availRef.path);
-        if (availSnap?.exists) {
-          const sold = Number(availSnap.data()?.sold ?? 0);
-          tx.update(availRef, { sold: Math.max(0, sold - 1) });
-        }
-      }
-
-      // Acquire added nights
-      const fullQuote = quoteStayNightsCentavos(category.baseRateCentavos, newNights, rules);
-      const rateByNight = new Map<string, number>();
-      newNights.forEach((d, idx) => rateByNight.set(d, fullQuote.nightlyRates[idx]!));
-
-      for (const dateKey of addedNights) {
-        if (booking.roomId) {
-          const schedRef = propRef
-            .collection('roomSchedules')
-            .doc(`${booking.roomId}_${dateKey}`);
-          if (snaps.get(schedRef.path)?.exists) {
-            throw new HttpsError('already-exists', `Room is already locked on ${dateKey}`);
-          }
-          tx.set(schedRef, {
-            roomId: booking.roomId,
-            dateKey,
-            categoryId: booking.categoryId,
-            lockType: 'booking',
-            bookingId: booking.id,
-            holdId: null,
-            status: booking.status === 'checked_in' ? 'checked_in' : 'confirmed',
-          });
-        }
-
-        const availRef = propRef
-          .collection('availability')
-          .doc(`${booking.categoryId}_${dateKey}`);
-        const availSnap = snaps.get(availRef.path)!;
-        if (availSnap.exists) {
-          const avail = availSnap.data()!;
-          const sold = Number(avail.sold ?? 0);
-          const activeHolds = Number(avail.activeHolds ?? 0);
-          const physicalRooms = Number(avail.physicalRooms ?? category.physicalRoomCount);
-          const overbookingBuffer = Number(
-            avail.overbookingBuffer ?? property.overbookingBuffer ?? 0,
-          );
-          if (!canSellCategoryNight({ sold, activeHolds, physicalRooms, overbookingBuffer })) {
-            throw new HttpsError(
-              'failed-precondition',
-              `Category '${booking.categoryId}' is sold out on ${dateKey}`,
-            );
-          }
-          tx.update(availRef, { sold: sold + 1 });
-        } else {
-          const physicalRooms = category.physicalRoomCount;
-          const overbookingBuffer = property.overbookingBuffer ?? 0;
-          if (!canSellCategoryNight({ sold: 0, activeHolds: 0, physicalRooms, overbookingBuffer })) {
-            throw new HttpsError(
-              'failed-precondition',
-              `Category '${booking.categoryId}' has no physical rooms on ${dateKey}`,
-            );
-          }
-          tx.set(availRef, {
-            categoryId: booking.categoryId,
-            dateKey,
-            physicalRooms,
-            overbookingBuffer,
-            sold: 1,
-            activeHolds: 0,
-            rateCentavos: rateByNight.get(dateKey) ?? category.baseRateCentavos,
-          });
-        }
-      }
-
-      const extrasTotalCentavos = assertCentavos(booking.extrasTotalCentavos ?? 0);
-      const totalCentavos = assertCentavos(fullQuote.totalCentavos + extrasTotalCentavos);
-      const modifySummary = computeBookingPaymentSummary({
-        totalCentavos,
-        paidCentavos: booking.paidCentavos,
-        refundedCentavos: booking.refundedCentavos ?? 0,
-      });
-      const balanceCentavos = modifySummary.balanceCentavos;
-      const overpaidCentavos = modifySummary.overpaidCentavos;
-      const paymentStatus: PaymentStatus = modifySummary.paymentStatus;
-      const delta = totalCentavos - booking.totalCentavos;
-
-      tx.update(bookingRef, {
-        checkIn: input.newCheckIn,
-        checkOut: input.newCheckOut,
-        nights: newNights.length,
-        totalCentavos,
-        balanceCentavos,
-        overpaidCentavos,
-        paymentStatus,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
-      if (delta !== 0) {
-        writeTransactionEntry(tx, input.propertyId, {
-          bookingId: booking.id,
-          paymentSessionId: null,
-          type: 'stay_modification_delta',
-          direction: delta > 0 ? 'debit' : 'credit',
-          amountCentavos: Math.abs(delta),
-          providerRef: null,
-          reason: `Dates modified (${booking.checkIn}..${booking.checkOut} -> ${input.newCheckIn}..${input.newCheckOut})`,
-          actorUid: staff.uid,
-          businessDate: property.businessDate,
-        });
-      }
-
-      writeAuditLog(tx, input.propertyId, {
-        actorUid: staff.uid,
-        actorRole: staff.role,
-        action: 'booking.dates_modified',
-        targetPath: bookingRef.path,
-        metadata: {
-          bookingId: booking.id,
-          newCheckIn: input.newCheckIn,
-          newCheckOut: input.newCheckOut,
-          totalCentavos,
-        },
-      });
-
-      const response: ModifyBookingDatesResponse = {
-        bookingId: booking.id,
-        checkIn: input.newCheckIn,
-        checkOut: input.newCheckOut,
-        nights: newNights.length,
-        totalCentavos,
-        balanceCentavos,
-        paymentStatus,
-      };
-
-      if (idemRef && idemKey) {
-        writeIdempotencyCompleted(tx, idemRef, {
-          key: idemKey,
-          uid: staff.uid,
-          operation: 'modifyBookingDates',
-          requestHash,
-          result: response,
-        });
-      }
-
-      return response;
-    });
-  },
-);

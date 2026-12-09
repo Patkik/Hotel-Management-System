@@ -15,8 +15,5 @@ describe('useUiStore', () => {
     expect(updated.navCollapsed).toBe(true);
     expect(updated.activeFloorId).toBe('floor-2');
     expect(updated.activeView).toBe('tape_chart');
-
-    updated.setActiveView('arrivals');
-    expect(useUiStore.getState().activeView).toBe('arrivals');
   });
 });

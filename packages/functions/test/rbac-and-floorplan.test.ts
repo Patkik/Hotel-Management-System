@@ -3,8 +3,6 @@ import {
   DEFAULT_PROPERTY_ID,
   type CreateBookingRequest,
   type CreateBookingResponse,
-  type DeleteRoomCategoryRequest,
-  type DeleteRoomCategoryResponse,
   type DevSetEmulatorRoleRequest,
   type DevSetEmulatorRoleResponse,
   type SaveFloorPlanRequest,
@@ -13,8 +11,6 @@ import {
   type SeedDemoPropertyResponse,
   type SetStaffRoleRequest,
   type SetStaffRoleResponse,
-  type UpsertRoomCategoryRequest,
-  type UpsertRoomCategoryResponse,
 } from '@hms/domain';
 import {
   CallableInvokeError,
@@ -100,7 +96,7 @@ describe('RBAC enforcement, floor-plan sync, and demo property seeder', () => {
       role: 'owner',
       propertyId: '*',
     });
-    await getEmulatorIdToken('target_staff_1', { role: 'guest' }, { forceRefresh: true });
+    await getEmulatorIdToken('target_staff_1', { role: 'guest' });
 
     const setRes = await invokeCallable<SetStaffRoleRequest, SetStaffRoleResponse>(
       'setStaffRole',
@@ -126,7 +122,7 @@ describe('RBAC enforcement, floor-plan sync, and demo property seeder', () => {
       ),
     ).rejects.toBeInstanceOf(CallableInvokeError);
 
-    const targetToken = await getEmulatorIdToken('target_staff_1', undefined, { forceRefresh: true });
+    const targetToken = await getEmulatorIdToken('target_staff_1');
     const devRes = await invokeCallable<DevSetEmulatorRoleRequest, DevSetEmulatorRoleResponse>(
       'devSetEmulatorRole',
       {
@@ -137,42 +133,6 @@ describe('RBAC enforcement, floor-plan sync, and demo property seeder', () => {
     );
     expect(devRes.role).toBe('admin');
     expect(devRes.propertyId).toBe(DEFAULT_PROPERTY_ID);
-  });
-
-  it('returns UNAUTHENTICATED (not INTERNAL) from devSetEmulatorRole when token UID no longer exists in Auth Emulator', async () => {
-    const staleUid = 'deleted_emulator_uid_1';
-    const staleToken = await getEmulatorIdToken(
-      staleUid,
-      { role: 'owner', propertyId: DEFAULT_PROPERTY_ID },
-      { forceRefresh: true },
-    );
-    // Warm the token once while the user exists (simulating an already-verified emulator JWT),
-    // then delete the user from Auth Emulator (simulating an emulator restart) before re-invoking.
-    const initialRes = await invokeCallable<
-      DevSetEmulatorRoleRequest,
-      DevSetEmulatorRoleResponse
-    >(
-      'devSetEmulatorRole',
-      {
-        role: 'owner',
-        propertyId: DEFAULT_PROPERTY_ID,
-      },
-      staleToken,
-    );
-    expect(initialRes.uid).toBe(staleUid);
-
-    await ensureAdminApp().auth.deleteUser(staleUid);
-
-    await expect(
-      invokeCallable<DevSetEmulatorRoleRequest, DevSetEmulatorRoleResponse>(
-        'devSetEmulatorRole',
-        {
-          role: 'admin',
-          propertyId: DEFAULT_PROPERTY_ID,
-        },
-        staleToken,
-      ),
-    ).rejects.toMatchObject({ status: 'UNAUTHENTICATED' });
   });
 
   it('atomically syncs floor plan rooms and rejects removing a room with active future roomSchedules', async () => {
@@ -339,239 +299,4 @@ describe('RBAC enforcement, floor-plan sync, and demo property seeder', () => {
       .get();
     expect(roomsSnap.size).toBe(14);
   });
-
-  it(
-    'restricts custom room category creation, editing, and deletion strictly to owner and admin with floor-plan & availability sync',
-    { timeout: 60_000 },
-    async () => {
-      const fdToken = await getEmulatorIdToken('fd_cat_1', {
-        role: 'front_desk',
-        propertyId: PROP_ID,
-      });
-      const hkToken = await getEmulatorIdToken('hk_cat_1', {
-        role: 'housekeeping',
-        propertyId: PROP_ID,
-      });
-      const adminToken = await getEmulatorIdToken('admin_cat_1', {
-        role: 'admin',
-        propertyId: PROP_ID,
-      });
-      const ownerToken = await getEmulatorIdToken('owner_cat_1', {
-        role: 'owner',
-        propertyId: '*',
-      });
-
-      // Front Desk & Housekeeping must be denied
-      for (const token of [fdToken, hkToken]) {
-        await expect(
-          invokeCallable<UpsertRoomCategoryRequest, UpsertRoomCategoryResponse>(
-            'upsertRoomCategory',
-            {
-              propertyId: PROP_ID,
-              name: 'Unauthorized Suite',
-              description: 'Should fail RBAC',
-              maxGuests: 2,
-              baseRateCentavos: 500_000,
-              amenities: ['wifi'],
-              sortOrder: 3,
-              idempotencyKey: 'cat_unauth',
-            },
-            token,
-          ),
-        ).rejects.toMatchObject({ status: 'PERMISSION_DENIED' });
-      }
-
-      // Admin creates Luxury Penthouse
-      const created = await invokeCallable<
-        UpsertRoomCategoryRequest,
-        UpsertRoomCategoryResponse
-      >(
-        'upsertRoomCategory',
-        {
-          propertyId: PROP_ID,
-          name: 'Luxury Penthouse',
-          description: 'Top-floor corner suite with private capiz terrace',
-          maxGuests: 4,
-          baseRateCentavos: 850_000,
-          amenities: ['wifi', 'ac', 'balcony', 'bathtub'],
-          sortOrder: 4,
-          idempotencyKey: 'cat_create_lux_1',
-        },
-        adminToken,
-      );
-      expect(created.created).toBe(true);
-      expect(created.category.physicalRoomCount).toBe(0);
-      expect(created.materializedAvailabilityDocs).toBe(60);
-
-      // Idempotent replay returns identical result
-      const replayed = await invokeCallable<
-        UpsertRoomCategoryRequest,
-        UpsertRoomCategoryResponse
-      >(
-        'upsertRoomCategory',
-        {
-          propertyId: PROP_ID,
-          name: 'Luxury Penthouse',
-          description: 'Top-floor corner suite with private capiz terrace',
-          maxGuests: 4,
-          baseRateCentavos: 850_000,
-          amenities: ['wifi', 'ac', 'balcony', 'bathtub'],
-          sortOrder: 4,
-          idempotencyKey: 'cat_create_lux_1',
-        },
-        adminToken,
-      );
-      expect(replayed.category.id).toBe(created.category.id);
-
-      const { db } = ensureAdminApp();
-      const catId = created.category.id;
-      const flexPlan = await db
-        .collection('properties')
-        .doc(PROP_ID)
-        .collection('ratePlans')
-        .doc(`plan_${catId}_flex`)
-        .get();
-      expect(flexPlan.exists).toBe(true);
-      expect(flexPlan.data()?.active).toBe(true);
-
-      // Owner updates category name & rate, preserving physicalRoomCount
-      const updated = await invokeCallable<
-        UpsertRoomCategoryRequest,
-        UpsertRoomCategoryResponse
-      >(
-        'upsertRoomCategory',
-        {
-          propertyId: PROP_ID,
-          categoryId: catId,
-          name: 'Royal Luxury Suite',
-          description: 'Updated description for heritage luxury tier',
-          maxGuests: 4,
-          baseRateCentavos: 920_000,
-          amenities: ['wifi', 'ac', 'bathtub'],
-          sortOrder: 4,
-          idempotencyKey: 'cat_upd_lux_1',
-        },
-        ownerToken,
-      );
-      expect(updated.created).toBe(false);
-      expect(updated.category.name).toBe('Royal Luxury Suite');
-      expect(updated.category.baseRateCentavos).toBe(920_000);
-      expect(updated.category.physicalRoomCount).toBe(0);
-
-      const availSnap = await db
-        .collection('properties')
-        .doc(PROP_ID)
-        .collection('availability')
-        .doc(`${catId}_${BUSINESS_DATE}`)
-        .get();
-      expect(availSnap.data()?.rateCentavos).toBe(920_000);
-
-      // Assign room_103 on Floor 1 to Royal Luxury Suite -> physicalRoomCount becomes 1
-      await invokeCallable<SaveFloorPlanRequest, SaveFloorPlanResponse>(
-        'saveFloorPlan',
-        {
-          propertyId: PROP_ID,
-          floorId: 'floor_1',
-          floorNumber: 1,
-          name: 'Ground Floor',
-          gridWidth: 800,
-          gridHeight: 400,
-          gridSize: 20,
-          rooms: [
-            {
-              roomId: 'room_101',
-              roomNumber: '101',
-              categoryId: 'cat_std',
-              x: 40,
-              y: 40,
-              width: 120,
-              height: 80,
-              placementTags: ['quiet'],
-            },
-            {
-              roomId: 'room_102',
-              roomNumber: '102',
-              categoryId: 'cat_std',
-              x: 180,
-              y: 40,
-              width: 120,
-              height: 80,
-              placementTags: ['quiet'],
-            },
-            {
-              roomId: 'room_103',
-              roomNumber: '103',
-              categoryId: catId,
-              x: 320,
-              y: 40,
-              width: 120,
-              height: 80,
-              placementTags: ['quiet'],
-            },
-          ],
-          elements: [],
-        },
-        adminToken,
-      );
-
-      // Cannot delete while rooms are assigned
-      await expect(
-        invokeCallable<DeleteRoomCategoryRequest, DeleteRoomCategoryResponse>(
-          'deleteRoomCategory',
-          { propertyId: PROP_ID, categoryId: catId, idempotencyKey: 'cat_del_fail' },
-          ownerToken,
-        ),
-      ).rejects.toMatchObject({ status: 'FAILED_PRECONDITION' });
-
-      // Unassign room_103 -> physicalRoomCount drops back to 0 -> delete succeeds
-      await invokeCallable<SaveFloorPlanRequest, SaveFloorPlanResponse>(
-        'saveFloorPlan',
-        {
-          propertyId: PROP_ID,
-          floorId: 'floor_1',
-          floorNumber: 1,
-          name: 'Ground Floor',
-          gridWidth: 800,
-          gridHeight: 400,
-          gridSize: 20,
-          rooms: [
-            {
-              roomId: 'room_101',
-              roomNumber: '101',
-              categoryId: 'cat_std',
-              x: 40,
-              y: 40,
-              width: 120,
-              height: 80,
-              placementTags: ['quiet'],
-            },
-            {
-              roomId: 'room_102',
-              roomNumber: '102',
-              categoryId: 'cat_std',
-              x: 180,
-              y: 40,
-              width: 120,
-              height: 80,
-              placementTags: ['quiet'],
-            },
-          ],
-          elements: [],
-        },
-        adminToken,
-      );
-
-      const deleted = await invokeCallable<
-        DeleteRoomCategoryRequest,
-        DeleteRoomCategoryResponse
-      >(
-        'deleteRoomCategory',
-        { propertyId: PROP_ID, categoryId: catId, idempotencyKey: 'cat_del_ok' },
-        ownerToken,
-      );
-      expect(deleted.deleted).toBe(true);
-      expect((await db.collection('properties').doc(PROP_ID).collection('roomCategories').doc(catId).get()).exists).toBe(false);
-      expect((await db.collection('properties').doc(PROP_ID).collection('ratePlans').doc(`plan_${catId}_flex`).get()).exists).toBe(false);
-    },
-  );
 });

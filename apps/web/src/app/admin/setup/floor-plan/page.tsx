@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
-import { BedDouble, Plus, Save, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, Save, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   FLOOR_ELEMENT_KINDS,
@@ -26,7 +25,6 @@ import { StaffShell } from '@/components/shell/StaffShell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select } from '@/components/ui/select';
 
 type SelectedTarget =
   | { kind: 'room'; id: string }
@@ -75,10 +73,6 @@ export default function FloorPlanEditorPage() {
 
   const canEdit = role === 'owner' || role === 'admin';
   const gridSize = draft?.gridSize ?? 20;
-  const categoryNameById = useMemo(
-    () => new Map(liveData.categories.map((c) => [c.id, c.name] as const)),
-    [liveData.categories],
-  );
 
   const selectedRoom: FloorRoomBox | null =
     selected?.kind === 'room' && draft
@@ -217,15 +211,6 @@ export default function FloorPlanEditorPage() {
         rooms: draft.rooms,
         elements: draft.elements,
       });
-      try {
-        await fetch('/api/public/storefront/revalidate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ propertyId }),
-        });
-      } catch {
-        // non-fatal cache refresh
-      }
       toast.success(`Saved ${draft.name} (${res.roomCount} rooms).`);
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -249,61 +234,53 @@ export default function FloorPlanEditorPage() {
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold text-ink">
+            <h1 className="text-xl font-semibold text-[#111827]">
               Floor-Plan Editor
             </h1>
-            <p className="text-sm text-ink-muted">
+            <p className="text-sm text-[#4B5563]">
               Snap-to-<span className="tabular-nums">{gridSize}px</span> spatial layout for rooms, stairs, elevators, hallways, and connecting doors.
             </p>
           </div>
           {canEdit ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Link
-                href="/admin/setup/categories"
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-border-strong bg-surface-subtle px-3.5 text-xs font-semibold text-ink shadow-[inset_0_-1px_0_rgba(15,35,42,0.14),0_1px_2px_rgba(15,23,42,0.08)] transition-[background-color,border-color,transform] duration-150 hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink active:translate-y-px"
-              >
-                <BedDouble className="h-4 w-4" aria-hidden="true" />
-                <span>Manage Categories</span>
-              </Link>
-              <Button
-                variant="primary"
-                size="md"
-                disabled={!draft || saving}
-                onClick={() => void handleSave()}
-              >
-                <Save className="h-4 w-4" aria-hidden="true" />
-                <span>{saving ? 'Saving Floor Plan...' : 'Save Floor Plan'}</span>
-              </Button>
-            </div>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={!draft || saving}
+              onClick={() => void handleSave()}
+            >
+              <Save className="h-4 w-4" aria-hidden="true" />
+              <span>{saving ? 'Saving Floor Plan...' : 'Save Floor Plan'}</span>
+            </Button>
           ) : null}
         </div>
 
         {!canEdit ? (
           <div
             role="alert"
-            className="rounded-lg border border-[#D97706] bg-[#FFFBEB] p-4 text-sm text-[#92400E] dark:border-[#FBBF24] dark:bg-[#78350F] dark:text-[#FDE68A]"
+            className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 text-sm text-[#92400E]"
           >
             Owner or Admin role is required to edit and save floor plans.
           </div>
         ) : null}
 
         {/* Toolbar */}
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-card bg-surface p-3">
-          <div className="w-full sm:w-56">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#E5E7EB] bg-white p-3">
+          <div>
             <Label htmlFor="editor-floor-select" className="sr-only">
               Select Floor
             </Label>
-            <Select
+            <select
               id="editor-floor-select"
               value={selectedFloorId}
               onChange={(e) => setSelectedFloorId(e.target.value)}
+              className="h-9 rounded-md border border-[#E5E7EB] bg-white px-2.5 text-sm font-medium"
             >
               {liveData.floors.map((f) => (
                 <option key={f.id} value={f.id}>
-                  Floor {f.floorNumber}: {f.name}
+                  Floor {f.floorNumber} — {f.name}
                 </option>
               ))}
-            </Select>
+            </select>
           </div>
 
           <Button
@@ -332,13 +309,13 @@ export default function FloorPlanEditorPage() {
         {draft ? (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* SVG Editor Canvas */}
-            <div className="lg:col-span-2 overflow-x-auto rounded-lg border border-border-card bg-surface p-3">
+            <div className="lg:col-span-2 overflow-x-auto rounded-lg border border-[#E5E7EB] bg-white p-3">
               <svg
                 viewBox={`0 0 ${draft.gridWidth} ${draft.gridHeight}`}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 onPointerLeave={handlePointerUp}
-                className="h-auto min-w-[640px] w-full rounded border border-border-card bg-canvas select-none"
+                className="h-auto min-w-[640px] w-full rounded border border-[#E5E7EB] bg-[#FAF9F7] select-none"
                 aria-label={`Editable floor canvas for Floor ${draft.floorNumber}`}
               >
                 <defs>
@@ -351,7 +328,7 @@ export default function FloorPlanEditorPage() {
                     <path
                       d={`M ${gridSize} 0 L 0 0 0 ${gridSize}`}
                       fill="none"
-                      stroke="var(--hms-svg-grid)"
+                      stroke="#E5E7EB"
                       strokeWidth="0.75"
                     />
                   </pattern>
@@ -399,12 +376,8 @@ export default function FloorPlanEditorPage() {
                           width={el.width}
                           height={el.height}
                           rx={4}
-                          fill="var(--hms-svg-element)"
-                          stroke={
-                            isSel
-                              ? 'var(--hms-brand-ink)'
-                              : 'var(--hms-svg-element-stroke)'
-                          }
+                          fill="#E5E7EB"
+                          stroke={isSel ? '#0F4C5C' : '#9CA3AF'}
                           strokeWidth={isSel ? 2.5 : 1}
                         />
                         <text
@@ -412,7 +385,7 @@ export default function FloorPlanEditorPage() {
                           y={el.y + el.height / 2 + 4}
                           textAnchor="middle"
                           fontSize="11"
-                          fill="var(--hms-svg-text)"
+                          fill="#111827"
                         >
                           {el.label || el.kind}
                         </text>
@@ -424,14 +397,12 @@ export default function FloorPlanEditorPage() {
                 {draft.rooms.map((room) => {
                   const isSel =
                     selected?.kind === 'room' && selected.id === room.roomId;
-                  const categoryLabel =
-                    categoryNameById.get(room.categoryId) ?? room.categoryId;
                   return (
                     <g
                       key={room.roomId}
                       role="button"
                       tabIndex={0}
-                      aria-label={`Room box ${room.roomNumber} ${categoryLabel}`}
+                      aria-label={`Room box ${room.roomNumber} ${room.categoryId}`}
                       onClick={() => setSelected({ kind: 'room', id: room.roomId })}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -460,12 +431,8 @@ export default function FloorPlanEditorPage() {
                           width={room.width}
                           height={room.height}
                           rx={8}
-                          fill="var(--hms-surface)"
-                          stroke={
-                            isSel
-                              ? 'var(--hms-brand-ink)'
-                              : 'var(--hms-status-vacant-stroke)'
-                          }
+                          fill="#FFFFFF"
+                          stroke={isSel ? '#0F4C5C' : '#10B981'}
                           strokeWidth={isSel ? 2.5 : 1.5}
                         />
                         <text
@@ -473,7 +440,7 @@ export default function FloorPlanEditorPage() {
                           y={room.y + 22}
                           fontSize="14"
                           fontWeight="700"
-                          fill="var(--hms-svg-text)"
+                          fill="#111827"
                           className="tabular-nums"
                         >
                           {room.roomNumber}
@@ -483,9 +450,9 @@ export default function FloorPlanEditorPage() {
                           x={room.x + 10}
                           y={room.y + 40}
                           fontSize="11"
-                          fill="var(--hms-svg-text-muted)"
+                          fill="#4B5563"
                         >
-                          {categoryLabel}
+                          {room.categoryId}
                         </text>
                       </g>
                     </g>
@@ -495,8 +462,8 @@ export default function FloorPlanEditorPage() {
             </div>
 
             {/* Inspector Panel */}
-            <div className="rounded-lg border border-border-card bg-surface p-4 space-y-4">
-              <h2 className="text-sm font-semibold text-ink">
+            <div className="rounded-lg border border-[#E5E7EB] bg-white p-4 space-y-4">
+              <h2 className="text-sm font-semibold text-[#111827]">
                 Properties Inspector
               </h2>
 
@@ -518,20 +485,9 @@ export default function FloorPlanEditorPage() {
                     />
                   </div>
                   <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <Label htmlFor="ed-room-cat">Category</Label>
-                      {canEdit ? (
-                        <Link
-                          href="/admin/setup/categories"
-                          className="text-xs font-semibold text-brand-ink hover:underline"
-                        >
-                          Customize categories
-                        </Link>
-                      ) : null}
-                    </div>
-                    <Select
+                    <Label htmlFor="ed-room-cat">Category</Label>
+                    <select
                       id="ed-room-cat"
-                      wrapperClassName="mt-1"
                       value={selectedRoom.categoryId}
                       disabled={!canEdit}
                       onChange={(e) =>
@@ -540,13 +496,14 @@ export default function FloorPlanEditorPage() {
                           categoryId: e.target.value,
                         }))
                       }
+                      className="mt-1 h-9 w-full rounded-md border border-[#E5E7EB] bg-white px-2.5 text-sm"
                     >
                       {liveData.categories.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
                         </option>
                       ))}
-                    </Select>
+                    </select>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -631,7 +588,7 @@ export default function FloorPlanEditorPage() {
                   </div>
 
                   <div>
-                    <span className="text-xs font-medium text-ink">
+                    <span className="text-xs font-medium text-[#111827]">
                       Placement Tags
                     </span>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -645,10 +602,10 @@ export default function FloorPlanEditorPage() {
                             aria-pressed={active}
                             onClick={() => toggleRoomTag(tag)}
                             className={cn(
-                              'rounded-full border px-3 py-1 text-xs font-semibold shadow-xs transition-[background-color,border-color,box-shadow,transform] active:translate-y-px focus-visible:outline-2 focus-visible:outline-brand-ink cursor-pointer disabled:opacity-50',
+                              'rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer',
                               active
-                                ? 'border-brand-hover bg-brand text-white'
-                                : 'border-border-strong bg-surface-subtle text-ink hover:border-brand-ink hover:bg-surface-hover hover:text-brand-ink',
+                                ? 'border-[#0F4C5C] bg-[#0F4C5C] text-white'
+                                : 'border-[#E5E7EB] bg-[#FAF9F7] text-[#374151]',
                             )}
                           >
                             {PLACEMENT_TAG_LABELS[tag]}
@@ -738,7 +695,7 @@ export default function FloorPlanEditorPage() {
                   ) : null}
                 </div>
               ) : (
-                <p className="text-xs text-ink-muted">
+                <p className="text-xs text-[#4B5563]">
                   Click or drag any room box or structural element on the grid to inspect or edit coordinates.
                 </p>
               )}

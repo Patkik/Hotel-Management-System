@@ -6,7 +6,6 @@ import { cn } from '@/lib/utils';
 
 export const Popover = PopoverPrimitive.Root;
 export const PopoverTrigger = PopoverPrimitive.Trigger;
-export const PopoverAnchor = PopoverPrimitive.Anchor;
 
 export const PopoverContent = React.forwardRef<
   React.ComponentRef<typeof PopoverPrimitive.Content>,
@@ -18,7 +17,7 @@ export const PopoverContent = React.forwardRef<
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        'z-50 w-80 rounded-lg border border-border-card bg-surface p-4 text-ink shadow-md focus:outline-none',
+        'z-50 w-80 rounded-lg border border-[#E5E7EB] bg-white p-4 shadow-md focus:outline-none',
         className,
       )}
       {...props}

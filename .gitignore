@@ -1,8 +1,6 @@
 node_modules/
 **/dist/
 **/.next/
-**/.next-dev/
-**/.next-e2e/
 apps/web/out/
 apps/web/playwright-report/
 apps/web/test-results/
